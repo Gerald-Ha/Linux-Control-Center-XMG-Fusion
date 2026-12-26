@@ -108,7 +108,9 @@ pub fn thermal_reason_key(ts: &Value) -> &'static str {
     }
     match str_field(ts, "reason") {
         "host_thermal_hard_limit_reached" => "thermal_reason_hard_limit",
-        "sustained_host_thermal_anomaly" => "thermal_reason_sustained",
+        "sustained_host_thermal_anomaly" | "sustained_kernel_thermal_anomaly" => {
+            "thermal_reason_sustained"
+        }
         s if s.starts_with("host_thermal") => "thermal_reason_thermal",
         _ => "thermal_reason_generic",
     }

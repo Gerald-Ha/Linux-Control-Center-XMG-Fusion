@@ -1,3 +1,13 @@
+## LCC 5.1.16 – Changes since 5.1.11
+
+- **Custom fan curves return after cooldown.** When temperatures stay high, the firmware temporarily takes over. LCC restores the custom curve once all monitored temperatures have stayed at or below 78 °C for 30 seconds. After a repeat event, it waits two minutes. The existing safety limits still apply.
+- **Keyboard lighting stays on when the inactivity timer is disabled.** LCC keeps the RGB interface open and reconnects if Linux detects the device again.
+- **Package upgrades preserve the saved fan profile.** The installer now accepts a correctly restored startup profile. Previously, it could report an installation error even though the service was already running.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 17:15:00 +0100
+
+
+
 linux-control-center-xmg (5.1.11) resolute; urgency=medium
 
   * Initial public release of Linux Control Center for XMG.

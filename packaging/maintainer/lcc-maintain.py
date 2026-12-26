@@ -679,8 +679,8 @@ def drain_hardware_and_modules() -> None:
                 res = service_send({"cmd": "fan-boost-set", "enabled": False})
                 if not res.get("ok"):
                     raise MaintainerError(f"Fan Boost could not be disabled before removal: {res.get('error')}")
-        # Restore firmware automatic / clear idle boost and any custom session.
-        res = service_send({"cmd": "restore"})
+        # Restore firmware automatic while retaining the user's boot target.
+        res = service_send({"cmd": "restore-for-maintenance"})
         if not res.get("ok"):
             err = res.get("error") or res.get("last_code") or "unknown"
             # A service process can remain in its in-memory fault_mode after a

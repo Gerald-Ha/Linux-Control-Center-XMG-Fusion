@@ -1,6 +1,6 @@
 [package]
 name = "linux-control-center-xmg"
-version = "5.1.11"
+version = "5.1.16"
 edition = "2024"
 description = "Linux Control Center for XMG — native Rust/GPUI hardware control center for XMG FUSION (E24)"
 license = "GPL-2.0-or-later"

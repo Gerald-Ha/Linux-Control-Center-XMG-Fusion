@@ -595,6 +595,7 @@ static bool validate_fresh_custom(struct xlp *c, const char **reason)
 #define XLP_GPU_THERMAL_WARN_RAW 85u
 #define XLP_STALL_RPM_FLOOR 300u
 #define XLP_HAZARD_CONFIRM_RENEWALS 3u
+#define XLP_THERMAL_HOLD_HAZARD "sustained_thermal_anomaly"
 
 static bool precheck_entry_telemetry(struct xlp *c, const char **code_out)
 {
@@ -904,8 +905,12 @@ static bool handle_runtime_hazard(struct xlp *c, const char *reason, const char 
 {
 	c->monitor_hazard_events++;
 	snprintf(c->last_hazard, sizeof(c->last_hazard), "%s", reason);
-	c->fault_requires_review = true;
-	snprintf(c->fault_reason, sizeof(c->fault_reason), "runtime_hazard:%s", reason);
+	/* Only a pure sustained temperature warning can use normal restore.
+	 * do_restore still requires full readback before releasing ownership. */
+	if (strcmp(reason, XLP_THERMAL_HOLD_HAZARD) != 0) {
+		c->fault_requires_review = true;
+		snprintf(c->fault_reason, sizeof(c->fault_reason), "runtime_hazard:%s", reason);
+	}
 	(void)do_restore(c, reason, false, code_out);
 	return true;
 }
@@ -971,7 +976,8 @@ static bool monitor_active_telemetry(struct xlp *c, const char **hazard_reason)
 		return false;
 	}
 	if (c->monitor_thermal_warn_streak >= XLP_HAZARD_CONFIRM_RENEWALS) {
-		*hazard_reason = "sustained_thermal_anomaly";
+		*hazard_reason = (!p1 || !p2 || p1 > 200u || p2 > 200u || stall) ?
+			"thermal_anomaly_with_fan_telemetry_warning" : XLP_THERMAL_HOLD_HAZARD;
 		return false;
 	}
 	return true;
@@ -1692,6 +1698,10 @@ void xlp_finish_cancel(struct xlp *c, const char **code_out)
 				c->hardware_auto_verified = false;
 				if (code_out)
 					*code_out = "post_cancel_module_ref_released_pre_suspend_clean_idle";
+			} else if (strcmp(c->last_code,
+					  "restored_automatic_retained_verified:" XLP_THERMAL_HOLD_HAZARD) == 0) {
+				if (code_out)
+					*code_out = "post_cancel_thermal_hold_verified_automatic";
 			} else {
 				if (code_out)
 					*code_out = "post_cancel_module_ref_released_verified_automatic";

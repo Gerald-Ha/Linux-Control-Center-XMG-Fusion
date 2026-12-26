@@ -122,8 +122,17 @@ HOST_THERMAL_CONFIRM_RENEWALS = 3
 THERMAL_TEMPORARY_RECOVERY_QUALIFIED = True
 THERMAL_RETURN_CONFIRM_C = 78.0
 THERMAL_STABLE_REQUIRED_S = 30.0
+# Repeated thermal events keep the verified firmware in control for longer
+# before another activation is considered.
+THERMAL_REPEAT_STABLE_REQUIRED_S = 120.0
+# During a verified firmware-automatic hold, hot valid readings only delay
+# recovery. Repeated invalid measurements still cause a permanent fallback.
+THERMAL_HOLD_HAZARD_CONFIRM_CHECKS = 3
+THERMAL_RESTORE_PRECHECK_MAX_FAILURES = 3
 THERMAL_TEMP_ONLY_HAZARDS = ("host_thermal_hard_limit_reached",
                              "sustained_host_thermal_anomaly")
+KERNEL_THERMAL_HOLD_CODE = "post_cancel_thermal_hold_verified_automatic"
+KERNEL_THERMAL_HOLD_HAZARD = "sustained_kernel_thermal_anomaly"
 
 class HostThermalReader:
     """Read-only mandatory host thermal safety telemetry (hwmon coretemp +
@@ -1631,10 +1640,9 @@ class FanService:
     def _thermal_safety_status_view(self) -> dict:
         st = dict(self.thermal_safety or {"active": False, "state": "none"})
         if self.thermal_pending is not None and st.get("active"):
-            st["stability_required_s"] = THERMAL_STABLE_REQUIRED_S
-            st["return_threshold_c"] = THERMAL_RETURN_CONFIRM_C
-            st["stable_s"] = round(max(0.0, self.clock() -
-                (self.thermal_pending.get("stable_since") or self.clock())), 3)
+            stable_since = self.thermal_pending["stable_since"]
+            st["stable_s"] = (round(max(0.0, self.clock() - stable_since), 3)
+                              if stable_since is not None else 0.0)
         return st
 
     def _clear_thermal_safety(self, reason: str) -> None:
@@ -1677,6 +1685,46 @@ class FanService:
         return {"profile_id": prof["id"], "table_sha256": prof["table_sha256"],
                 "table_hex": prof.get("table_hex") if prof["id"].startswith("custom_lcc_") else None}
 
+    def _start_thermal_hold(self, target: dict, hazard: str, restore: dict) -> dict:
+        self.thermal_recovery_attempts += 1
+        stability_required_s = (THERMAL_STABLE_REQUIRED_S
+                                if self.thermal_recovery_attempts == 1
+                                else THERMAL_REPEAT_STABLE_REQUIRED_S)
+        now = self.clock()
+        pp = self._apply_power_profile(
+            DEFAULT_POWER_PROFILE, f"thermal_safety_temporary:{hazard}")
+        self.thermal_pending = {
+            **target, "hazard": hazard, "suspended_at": now,
+            "stable_since": None, "attempts": self.thermal_recovery_attempts,
+            "stability_required_s": stability_required_s,
+            "hold_hazard_streak": 0,
+            "restore_precheck_failures": 0,
+            "power_profile": pp}
+        self.thermal_safety = {
+            "active": True, "state": "profile_temporarily_suspended",
+            "reason": hazard, "profile_id": target["profile_id"],
+            "table_sha256": target["table_sha256"],
+            "linked_power_profile": target["linked_power_profile"],
+            "power_profile": pp,
+            "suspended_utc_ms": now, "stable_since": None,
+            "attempts": self.thermal_recovery_attempts,
+            "hold_hazard_streak": 0,
+            "hold_hazard_confirm_checks": THERMAL_HOLD_HAZARD_CONFIRM_CHECKS,
+            "restore_precheck_failures": 0,
+            "return_threshold_c": THERMAL_RETURN_CONFIRM_C,
+            "stability_required_s": stability_required_s,
+            "temporary_recovery_qualified": True}
+        self.next_thermal_check = now + min(5.0, float(self.heartbeat_interval_s))
+        self._log("thermal_safety_profile_temporarily_suspended", hazard=hazard,
+                  profile_id=target["profile_id"],
+                  table_sha256=target["table_sha256"],
+                  attempts=self.thermal_recovery_attempts,
+                  stability_required_s=stability_required_s)
+        return {"ok": False,
+                "error": "thermal_safety_profile_temporarily_suspended",
+                "hazard": hazard, "restore": restore, "power_profile": pp,
+                "thermal_safety": self._thermal_safety_status_view()}
+
     def _handle_thermal_hazard(self, hazard: str, safety: dict) -> dict:
         profile_id = self.active_profile
         target = self._profile_target_snapshot(profile_id)
@@ -1685,8 +1733,7 @@ class FanService:
             target["linked_power_profile"] = linked_power_profile
         temp_only = hazard in THERMAL_TEMP_ONLY_HAZARDS
         if (self.thermal_recovery_qualified and temp_only and target is not None
-                and not self.fault_mode and self.thermal_recovery_attempts == 0):
-            self.thermal_recovery_attempts = 1
+                and not self.fault_mode):
             self._log("thermal_safety_suspending_profile", hazard=hazard,
                       profile_id=profile_id, table_sha256=target["table_sha256"])
             r = self.restore(f"thermal_safety_temporary:{hazard}")
@@ -1699,32 +1746,7 @@ class FanService:
                 except BackendError as exc:
                     self._log("thermal_safety_post_restore_status_error", error=repr(exc))
             if r.get("ok") and idle_ok:
-                now = self.clock()
-                pp = self._apply_power_profile(
-                    DEFAULT_POWER_PROFILE, f"thermal_safety_temporary:{hazard}")
-                self.thermal_pending = {
-                    **target, "hazard": hazard, "suspended_at": now,
-                    "stable_since": None, "attempts": self.thermal_recovery_attempts,
-                    "power_profile": pp}
-                self.thermal_safety = {
-                    "active": True, "state": "profile_temporarily_suspended",
-                    "reason": hazard, "profile_id": target["profile_id"],
-                    "table_sha256": target["table_sha256"],
-                    "linked_power_profile": linked_power_profile,
-                    "power_profile": pp,
-                    "suspended_utc_ms": now, "stable_since": None,
-                    "attempts": self.thermal_recovery_attempts,
-                    "return_threshold_c": THERMAL_RETURN_CONFIRM_C,
-                    "stability_required_s": THERMAL_STABLE_REQUIRED_S,
-                    "temporary_recovery_qualified": True}
-                self.next_thermal_check = now + min(5.0, float(self.heartbeat_interval_s))
-                self._log("thermal_safety_profile_temporarily_suspended", hazard=hazard,
-                          profile_id=target["profile_id"],
-                          table_sha256=target["table_sha256"])
-                return {"ok": False,
-                        "error": "thermal_safety_profile_temporarily_suspended",
-                        "hazard": hazard, "restore": r, "power_profile": pp,
-                        "thermal_safety": self._thermal_safety_status_view()}
+                return self._start_thermal_hold(target, hazard, r)
             self._set_thermal_fallback(hazard, profile_id,
                                        "restore_or_verification_failed",
                                        linked_power_profile=linked_power_profile,
@@ -1737,14 +1759,37 @@ class FanService:
         self._log("safety_hazard_detected_restoring", hazard=hazard, safety=safety)
         fallback_reason = ("temperature_only_temporary_recovery_not_qualified"
                            if temp_only else "hardware_or_sensor_failure_hazard")
-        if temp_only and self.thermal_recovery_attempts > 0:
-            fallback_reason = "repeated_temperature_event_max_attempts"
         self._set_thermal_fallback(hazard, profile_id, fallback_reason,
                                    linked_power_profile=linked_power_profile)
         r = self.restore(f"safety_hazard:{hazard}")
         return {"ok": False, "error": "safety_hazard_restored_automatic",
                 "hazard": hazard, "restore": r,
                 "power_profile": self.last_power_profile_result,
+                "thermal_safety": self._thermal_safety_status_view()}
+
+    def _accept_kernel_thermal_hold(self, st: dict) -> dict | None:
+        if (st.get("last_code") != KERNEL_THERMAL_HOLD_CODE or
+                not self.thermal_recovery_qualified or not self.current_session() or
+                self.thermal_reader is None or self.fault_mode or self.restore_override_pending or
+                self.power_transition_observed or not self._auto_idle(st) or
+                _is_true(st, "lease_armed") or _is_true(st, "release_ref_pending") or
+                st.get("retained_profile") != self.active_profile):
+            return None
+        target = self._profile_target_snapshot(self.active_profile)
+        if target is None:
+            return None
+        linked_power_profile = self._resolve_linked_power_profile(target["profile_id"])
+        target["linked_power_profile"] = linked_power_profile
+        self._clear_early_suspend_reapply_intent()
+        self._clear_resume_reapply_pending("kernel_thermal_hold")
+        # The kernel has already restored and released the lease.
+        restore = self._complete_verified_restore(st, KERNEL_THERMAL_HOLD_HAZARD)
+        if restore.get("ok"):
+            return self._start_thermal_hold(target, KERNEL_THERMAL_HOLD_HAZARD, restore)
+        self._set_thermal_fallback(KERNEL_THERMAL_HOLD_HAZARD, target["profile_id"],
+                                   "restore_or_verification_failed",
+                                   linked_power_profile=linked_power_profile, restore=restore)
+        return {"ok": False, "error": "thermal_safety_permanent_fallback",
                 "thermal_safety": self._thermal_safety_status_view()}
 
     def _fail_thermal_pending(self, reason: str, detail: dict | None = None) -> dict:
@@ -1760,11 +1805,30 @@ class FanService:
         return {"ok": False, "error": "thermal_safety_permanent_fallback",
                 "reason": reason, "thermal_safety": self._thermal_safety_status_view()}
 
-    def _read_host_thermal_hold(self) -> dict:
-        """Read-only host thermal check while a profile is already safely
-        suspended in firmware automatic. Does not accumulate warning streak:
-        sustained >=80 C is forecast to remain safely in firmware automatic
-        until it falls below the return threshold, not a hardware failure."""
+    def _record_hold_hazard(self, hazard: str, max_c=None) -> tuple[bool, int]:
+        """Track a failed hold check while already safely in firmware automatic.
+
+        Returns (confirmed, streak). The permanent fallback is only confirmed
+        after consecutive failed hold checks; isolated transient spikes or
+        telemetry glitches keep the safe temporary hold and reset stability.
+        """
+        streak = int(self.thermal_pending.get("hold_hazard_streak", 0)) + 1
+        self.thermal_pending["hold_hazard_streak"] = streak
+        self.thermal_pending["stable_since"] = None
+        self.thermal_safety["stable_since"] = None
+        self.thermal_safety["hold_hazard_streak"] = streak
+        self.last_safety_hazard = hazard
+        self._log("thermal_safety_hold_hazard_observed",
+                  hazard=hazard, max_c=max_c, streak=streak,
+                  confirm_required=THERMAL_HOLD_HAZARD_CONFIRM_CHECKS)
+        return streak >= THERMAL_HOLD_HAZARD_CONFIRM_CHECKS, streak
+
+    def _read_thermal_hold(self, st: dict, hazard: str) -> dict:
+        """Validate sensor data during the verified firmware-automatic hold.
+
+        Valid temperatures above the return threshold are handled by the
+        stability check. They can keep the profile suspended indefinitely.
+        """
         if self.thermal_reader is None:
             return {"ok": False, "hazard": "host_thermal_reader_unavailable"}
         try:
@@ -1783,11 +1847,18 @@ class FanService:
             if not math.isfinite(v) or v <= 0.0 or v > 150.0:
                 return {"ok": False, "hazard": f"invalid_{k}"}
             vals.append(v)
-        max_c = max(vals)
-        if max_c >= HOST_THERMAL_HARD_C:
-            return {"ok": False, "hazard": "host_thermal_hard_limit_reached",
-                    "max_c": max_c, "telemetry": t}
-        return {"ok": True, "max_c": max_c, "telemetry": t}
+        if hazard == KERNEL_THERMAL_HOLD_HAZARD:
+            try:
+                ec_raw = int(st["ec_temp_raw"])
+                gpu_candidate = int(st["ec_gpu_candidate_raw"])
+            except (KeyError, TypeError, ValueError):
+                return {"ok": False, "hazard": "invalid_kernel_thermal_telemetry"}
+            ec = ec_raw & 0x7f
+            if (st.get("telemetry_status") != "ok" or not 0 <= ec_raw <= 255 or
+                    ec == 0 or not 0 < gpu_candidate <= 120):
+                return {"ok": False, "hazard": "invalid_kernel_thermal_telemetry"}
+            vals.extend((ec, gpu_candidate))
+        return {"ok": True, "max_c": max(vals), "telemetry": t}
 
     def _tick_thermal_pending(self, now: float) -> dict | None:
         if self.thermal_pending is None:
@@ -1801,7 +1872,8 @@ class FanService:
             st = self.kernel_status()
         except BackendError as exc:
             return self._fail_thermal_pending("kernel_status_read_failed", {"error": repr(exc)})
-        if self._fault_state(st) or _is_true(st, "module_ref_held") or _is_true(st, "release_ref_pending"):
+        if (self._fault_state(st) or _is_true(st, "lease_armed") or
+                _is_true(st, "module_ref_held") or _is_true(st, "release_ref_pending")):
             return self._fail_thermal_pending("hardware_state_not_safe_automatic",
                                               {"kernel_state": st.get("state"),
                                                "last_code": st.get("last_code")})
@@ -1828,13 +1900,21 @@ class FanService:
                 or self.restore_override_pending):
             self._clear_thermal_safety("profile_target_changed_or_user_override")
             return None
-        thermal = self._read_host_thermal_hold()
+        thermal = self._read_thermal_hold(st, pending["hazard"])
         if not thermal.get("ok"):
             hazard = thermal.get("hazard", "host_thermal_hazard")
-            self.last_safety_hazard = hazard
+            confirmed, streak = self._record_hold_hazard(hazard, thermal.get("max_c"))
+            if not confirmed:
+                return None
             return self._fail_thermal_pending("critical_or_invalid_thermal_during_hold",
                                               {"hazard": hazard,
-                                               "max_c": thermal.get("max_c")})
+                                               "max_c": thermal.get("max_c"),
+                                               "confirm_streak": streak})
+        if int(self.thermal_pending.get("hold_hazard_streak", 0)):
+            self.thermal_pending["hold_hazard_streak"] = 0
+            self.thermal_safety["hold_hazard_streak"] = 0
+            self._log("thermal_safety_hold_hazard_cleared",
+                      max_c=thermal.get("max_c"))
         max_c = float(thermal["max_c"])
         if max_c > THERMAL_RETURN_CONFIRM_C:
             if self.thermal_pending.get("stable_since") is not None:
@@ -1843,16 +1923,17 @@ class FanService:
             self.thermal_pending["stable_since"] = None
             self.thermal_safety["stable_since"] = None
             return None
-        if self.thermal_pending.get("stable_since") is None:
-            self.thermal_pending["stable_since"] = now
+        stability_required_s = pending["stability_required_s"]
+        if pending["stable_since"] is None:
+            pending["stable_since"] = now
             self.thermal_safety["stable_since"] = now
             self._log("thermal_safety_stability_started", max_c=max_c,
-                      required_s=THERMAL_STABLE_REQUIRED_S)
+                      required_s=stability_required_s)
             return None
-        if now - self.thermal_pending["stable_since"] < THERMAL_STABLE_REQUIRED_S:
+        if now - pending["stable_since"] < stability_required_s:
             return None
         self._log("thermal_safety_restoring_profile", profile_id=pid,
-                  max_c=max_c, stable_s=round(now - self.thermal_pending["stable_since"], 3))
+                  max_c=max_c, stable_s=round(now - pending["stable_since"], 3))
         self.host_thermal_warn_streak = 0
         try:
             res = self.apply(pid, linked_power_profile=pending.get("linked_power_profile"))
@@ -1864,11 +1945,28 @@ class FanService:
                       kernel_state=res.get("kernel_state"))
             return {"ok": True, "thermal_restored": True, "profile_id": pid,
                     "result": res}
-        self._fail_thermal_pending("profile_restore_failed",
-                                   {"restore_result": res if isinstance(res, dict) else None})
-        return {"ok": False, "error": "thermal_safety_permanent_fallback",
-                "reason": "profile_restore_failed",
-                "thermal_safety": self._thermal_safety_status_view()}
+        if isinstance(res, dict) and res.get("error") == "host_thermal_precheck_failed":
+            # A fresh thermal refusal before activation requires another
+            # stable window. Count these separately from consecutive hold
+            # failures because every new attempt follows valid hold reads.
+            hazard = res.get("hazard", "host_thermal_precheck_hazard")
+            safety = res.get("safety") if isinstance(res.get("safety"), dict) else {}
+            failures = pending["restore_precheck_failures"] + 1
+            pending["restore_precheck_failures"] = failures
+            pending["stable_since"] = None
+            self.thermal_safety["restore_precheck_failures"] = failures
+            self.thermal_safety["stable_since"] = None
+            self._log("thermal_safety_restore_precheck_refused", hazard=hazard,
+                      max_c=safety.get("max_c"), failures=failures,
+                      max_failures=THERMAL_RESTORE_PRECHECK_MAX_FAILURES)
+            if failures >= THERMAL_RESTORE_PRECHECK_MAX_FAILURES:
+                return self._fail_thermal_pending("profile_restore_precheck_failures_exhausted",
+                                                  {"hazard": hazard,
+                                                   "max_c": safety.get("max_c"),
+                                                   "restore_precheck_failures": failures})
+            return None
+        return self._fail_thermal_pending("profile_restore_failed",
+                                          {"restore_result": res if isinstance(res, dict) else None})
 
     def _boot_restore_status_view(self) -> dict:
         try:
@@ -2348,6 +2446,9 @@ class FanService:
                 out = self._defer_power_transition(st, f"heartbeat_failure:{reason}")
                 return {"ok": True, "skipped": out.get("skipped"), "reason": reason,
                         "kernel_state": st.get("state"), "last_code": st.get("last_code")}
+            thermal_hold = self._accept_kernel_thermal_hold(st)
+            if thermal_hold is not None:
+                return thermal_hold
             if st.get("state") == "controlled_active" and _is_true(st, "session_active"):
                 self.backend.write_control("restore")
                 st = self.kernel_status()
@@ -2962,6 +3063,9 @@ class FanService:
             self._log("restore_status_error_after_write", reason=reason, error=repr(exc))
             self._clear_session()
             return {"ok": False, "error": "status_read_failed_after_restore"}
+        return self._complete_verified_restore(st, reason)
+
+    def _complete_verified_restore(self, st: dict, reason: str) -> dict:
         out = self._finish_restore_status(st)
         if out.get("ok") and self.battery is not None and not getattr(self.battery, "suspending", False):
             try:
@@ -3666,10 +3770,10 @@ class FanService:
                 return self.status()
             except BackendError as exc:
                 return {"ok": False, "error": f"backend_error:{exc}"}
-        if cmd in ("apply", "restore") and self.fault_mode:
+        if cmd in ("apply", "restore", "restore-for-maintenance") and self.fault_mode:
             return {"ok": False, "error": "fault_mode_requires_explicit_recovery",
                     "allowed_commands": ["status", "recover", "fault-release", "stop"]}
-        if cmd in ("apply", "restore") and self.activation_blocked_mode:
+        if cmd in ("apply", "restore", "restore-for-maintenance") and self.activation_blocked_mode:
             return {"ok": False,
                     "error": "split_anomaly_activation_blocked_requires_regular_reboot",
                     "activation_blocked": True,
@@ -3694,16 +3798,19 @@ class FanService:
                 except Exception:
                     r = {"ok": False, "error": "restore_exception"}
                 return {"ok": False, "error": "apply_exception", "restore": r}
-        if cmd == "restore":
-            self._clear_thermal_safety("explicit_user_firmware_automatic")
+        if cmd in ("restore", "restore-for-maintenance"):
+            explicit = cmd == "restore"
+            reason = "explicit_user_firmware_automatic" if explicit else "package_maintenance"
+            self._clear_thermal_safety(reason)
             self.thermal_recovery_attempts = 0
             try:
-                try:
-                    self.store.clear_boot_restore_target()
-                except Exception as exc:
-                    self._log("boot_restore_target_clear_failed", error=repr(exc))
-                self._mark_user_restore_override()
-                res = self.restore("cli_restore")
+                if explicit:
+                    try:
+                        self.store.clear_boot_restore_target()
+                    except Exception as exc:
+                        self._log("boot_restore_target_clear_failed", error=repr(exc))
+                    self._mark_user_restore_override()
+                res = self.restore("cli_restore" if explicit else reason)
                 if (not self.fault_mode and not self.activation_blocked_mode and
                         res.get("error") not in (
                             "power_transition_or_resume_pending_no_restore",
@@ -3712,7 +3819,7 @@ class FanService:
                     # Explicit Firmware Automatic restore aligns Ubuntu with
                     # the Balanced default; failure never undoes the restore.
                     pp = self._apply_power_profile(
-                        DEFAULT_POWER_PROFILE, "explicit_user_restore")
+                        DEFAULT_POWER_PROFILE, "explicit_user_restore" if explicit else reason)
                     res["power_profile"] = pp
                     if not pp.get("ok"):
                         res.setdefault("warnings", []).append("power_profile_switch_failed")
@@ -3830,6 +3937,108 @@ def _kill_rgb_child(proc):
         pass
 
 
+class RgbAwakeHandle:
+    """Keep the ITE RGB HID interface open so the controller stays awake.
+
+    Holding the RGB interface open prevented the observed idle blackout on the
+    XMG FUSION E24. This handle sends no HID reports. Resolve the USB RGB
+    interface through sysfs because hidraw numbers can change or be recycled.
+    """
+
+    def __init__(self, sysfs_root="/sys/class/hidraw", dev_root="/dev", *, log=None):
+        self.sysfs_root = Path(sysfs_root)
+        self.dev_root = Path(dev_root)
+        self._log_callback = log
+        self.fd = None
+        self.path = None
+
+    def _log(self, event: str, **fields) -> None:
+        if self._log_callback is None:
+            return
+        try:
+            self._log_callback(event, **fields)
+        except Exception:
+            pass
+
+    def _find_device(self):
+        try:
+            names = sorted(os.listdir(self.sysfs_root))
+        except OSError:
+            return None
+        match = None
+        for name in names:
+            if not (name.startswith("hidraw") and name[6:].isdigit()):
+                continue
+            base = self.sysfs_root / name
+            try:
+                hid = (base / "device").resolve(strict=True)
+                uevent = (hid / "uevent").read_text(errors="replace")
+                if "HID_ID=0003:0000048D:0000600B" not in uevent.splitlines():
+                    continue
+                if (hid.parent / "bInterfaceNumber").read_text().strip() != "01":
+                    continue
+                major, minor = (base / "dev").read_text().strip().split(":")
+                rdev = os.makedev(int(major), int(minor))
+            except (OSError, ValueError, OverflowError):
+                continue
+            if match is not None:
+                return None
+            match = self.dev_root / name, rdev
+        return match
+
+    def ensure(self) -> None:
+        info = self._find_device()
+        if info is None:
+            self.close()
+            return
+        path, rdev = info
+        try:
+            node = path.lstat()
+        except OSError:
+            self.close()
+            return
+        if not stat.S_ISCHR(node.st_mode) or node.st_rdev != rdev:
+            self.close()
+            return
+        if self.fd is not None:
+            try:
+                if self.path == path and os.path.samestat(os.fstat(self.fd), node):
+                    return
+            except OSError:
+                pass
+            self.close()
+        try:
+            fd = os.open(str(path), os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+        except OSError:
+            return
+        try:
+            st = os.fstat(fd)
+            if not os.path.samestat(node, st):
+                os.close(fd)
+                return
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return
+        self.fd = fd
+        self.path = path
+        self._log("rgb_hid_interface_held_open", device=str(path))
+
+    def close(self) -> None:
+        fd, path = self.fd, self.path
+        self.fd = None
+        self.path = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            if path is not None:
+                self._log("rgb_hid_interface_released", device=str(path))
+
+
 class RgbInactivityBridge:
     """Narrow privileged bridge for the user-session inactivity timeout.
 
@@ -3847,14 +4056,23 @@ class RgbInactivityBridge:
     }
 
     def __init__(self, socket_path, setup_script=DEFAULT_RGB_SETUP_SCRIPT, *,
-                 clock=time.monotonic, popen=None):
+                 clock=time.monotonic, popen=None, log=None):
         self.socket_path = Path(socket_path)
         self.setup_script = Path(setup_script)
         self.clock = clock
         self._popen = popen or subprocess.Popen
+        self._log_callback = log
         self.sock = None
         self.pending = None
         self._bind()
+
+    def _log(self, event: str, **fields) -> None:
+        if self._log_callback is None:
+            return
+        try:
+            self._log_callback(event, **fields)
+        except Exception:
+            pass
 
     def _bind(self):
         parent = self.socket_path.parent
@@ -3937,6 +4155,8 @@ class RgbInactivityBridge:
                 "deadline": self.clock() + 25.0,
                 "action": action,
             }
+            if action == "rgb-inactivity-off":
+                self._log("rgb_inactivity_command_started", action=action)
         except Exception:
             self._send(conn, {"ok": False, "error": "request_error"})
 
@@ -3976,6 +4196,10 @@ class RgbInactivityBridge:
                 resp.setdefault("action", pending["action"])
         conn = pending["conn"]
         self.pending = None
+        if pending["action"] == "rgb-inactivity-off" or resp.get("ok") is not True:
+            self._log("rgb_inactivity_command_result",
+                      action=pending["action"], ok=resp.get("ok") is True,
+                      error=resp.get("error"))
         self._send(conn, resp)
         return True
 
@@ -4060,9 +4284,12 @@ def main(argv=None) -> int:
     rgb_bridge = None
     if a.rgb_inactivity_socket:
         try:
-            rgb_bridge = RgbInactivityBridge(a.rgb_inactivity_socket, a.rgb_setup_script)
+            rgb_bridge = RgbInactivityBridge(a.rgb_inactivity_socket, a.rgb_setup_script,
+                                             log=svc._log)
         except Exception:
             rgb_bridge = None
+    rgb_awake = RgbAwakeHandle(log=svc._log) if a.rgb_inactivity_socket else None
+    next_rgb_awake_check = 0.0
     stop = {"flag": False}
     def _sig(_signum, _frame):
         stop["flag"] = True
@@ -4073,6 +4300,14 @@ def main(argv=None) -> int:
                 not start.get("activation_blocked")):
             return 3
         while not stop["flag"] and not svc.stop_requested:
+            if rgb_awake is not None:
+                now_mono = time.monotonic()
+                if now_mono >= next_rgb_awake_check:
+                    try:
+                        rgb_awake.ensure()
+                    except Exception:
+                        pass
+                    next_rgb_awake_check = now_mono + 5.0
             read_socks = [srv]
             if rgb_bridge is not None and rgb_bridge.sock is not None:
                 read_socks.append(rgb_bridge.sock)
@@ -4108,6 +4343,8 @@ def main(argv=None) -> int:
         sr = svc.shutdown()
         return 0 if sr.get("ok") else 1
     finally:
+        if rgb_awake is not None:
+            rgb_awake.close()
         if rgb_bridge is not None:
             rgb_bridge.close()
         srv.close()

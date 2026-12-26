@@ -20,4 +20,4 @@ See the systemd units in `packaging/systemd/`, the maintainer logic in
 `packaging/maintainer/` and the `debian/` metadata for install/uninstall/upgrade,
 kernel, Secure Boot and hibernate behavior.
 
-Versioning: the Debian package version is always the plain LCC application version (for example `5.1.11`), with no Debian revision suffix. `build-deb.sh` enforces that `Cargo.toml`, `debian/changelog` and the DEB version match.
+Versioning: the Debian package version is always the plain LCC application version (for example `5.1.12`), with no Debian revision suffix. `build-deb.sh` enforces that `Cargo.toml`, `debian/changelog` and the DEB version match.

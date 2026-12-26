@@ -10,6 +10,7 @@ if any required check fails; nothing is hidden or auto-repaired here.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -68,6 +69,47 @@ def root_owned(path: Path, mode: int | None = None) -> bool:
     if mode is not None and stat.S_IMODE(st.st_mode) != mode:
         return False
     return True
+
+
+def verify_hardware_state(r: Report, fs: dict, bs: dict,
+                          lifecycle: dict | None = None) -> None:
+    r.check(fs.get("fault_requires_review") == "0", "fan kernel fault_requires_review=0",
+            fs.get("fault_requires_review", ""))
+    r.check(fs.get("boost_active") == "0" and fs.get("boost_consistent") == "1",
+            "Fan Boost inactive and consistent")
+    active = fs.get("state") == "controlled_active"
+    if active:
+        lifecycle = lifecycle or {}
+        boot = lifecycle.get("boot_restore") or {}
+        owner = lifecycle.get("service") or {}
+        profile = fs.get("active_profile")
+        r.check(lifecycle.get("ok") is True and boot.get("valid") is True and
+                boot.get("enabled") is True and bool(profile) and
+                boot.get("profile_id") == profile == owner.get("active_profile") and
+                owner.get("session_token_present") is True,
+                "active fan profile matches the authorized boot target", profile or "")
+        remaining = fs.get("lease_remaining_ms", "")
+        r.check(fs.get("session_active") == "1" and fs.get("lease_armed") == "1" and
+                fs.get("module_ref_held") == "1" and remaining.isdecimal() and int(remaining) > 0,
+                "active fan session has a live kernel lease")
+    else:
+        r.check(fs.get("state") in {"loaded_automatic", "recovered_automatic"},
+                "fan kernel in Firmware Automatic state", fs.get("state", ""))
+        r.check(is_true(fs.get("hardware_auto_verified")), "fan hardware automatic verified")
+        r.check(fs.get("session_active") == "0" and fs.get("lease_armed") == "0" and
+                fs.get("module_ref_held") == "0",
+                "no active fan session, lease or module reference")
+        r.check(fs.get("active_profile", "") == "", "no active custom fan profile")
+
+    idle_battery = bs.get("mode") == "IDLE" and bs.get("module_ref_held") == "0"
+    foreign_battery = (active and bs.get("mode") == "FOREIGN_ACTIVE" and
+                       bs.get("module_ref_held") == "1")
+    r.check((idle_battery or foreign_battery) and bs.get("last_error") == "0",
+            "battery state matches fan ownership", bs.get("mode", ""))
+    default_bits = {"0", "0x0", "0x00"}
+    r.check(bs.get("desired_bits", "").lower() in default_bits and
+            bs.get("committed_profile_bits", "").lower() in default_bits,
+            "battery default profile selected and confirmed")
 
 
 def main() -> int:
@@ -187,26 +229,18 @@ def main() -> int:
         else:
             r.check(False, "systemctl available")
 
-        # Hardware sysfs state: automatic, no fault, no active session/boost.
+        # The service can restore an explicitly enabled boot profile on start.
         try:
             fs = kv(FAN_STATUS)
-            r.check(fs.get("fault_requires_review") == "0", "fan kernel fault_requires_review=0",
-                    fs.get("fault_requires_review", ""))
-            r.check(fs.get("state") in {"loaded_automatic", "recovered_automatic"},
-                    "fan kernel in Firmware Automatic state", fs.get("state", ""))
-            r.check(is_true(fs.get("hardware_auto_verified")), "fan hardware automatic verified")
-            r.check(fs.get("session_active") == "0" and fs.get("lease_armed") == "0",
-                    "no active fan session or lease")
-            r.check(fs.get("boost_active") == "0" and fs.get("boost_consistent") == "1",
-                    "Fan Boost inactive and consistent")
-            r.check(fs.get("active_profile", "") == "", "no active custom fan profile")
-            bs = kv(BATTERY_STATUS)
-            r.check(bs.get("mode") == "IDLE", "battery module IDLE", bs.get("mode", ""))
-            r.check(bs.get("module_ref_held") == "0", "battery module reference released")
-            r.check(bs.get("desired_bits", "0x00").lower() in {"0", "0x0", "0x00"},
-                    "battery default profile selected", bs.get("desired_bits", ""))
+            lifecycle = None
+            if fs.get("state") == "controlled_active":
+                res = run([str(LIBDIR / "xmg_fanctl.py"), "status"], timeout=15.0)
+                if res.returncode == 0:
+                    lifecycle = json.loads(res.stdout)
+                fs = kv(FAN_STATUS)
+            verify_hardware_state(r, fs, kv(BATTERY_STATUS), lifecycle)
         except Exception as exc:
-            r.check(False, "kernel sysfs status readable", repr(exc))
+            r.check(False, "fan and battery startup status readable", repr(exc))
 
     # Desktop integration and icons.
     desktop = Path("/usr/share/applications/linux-control-center-xmg.desktop")
