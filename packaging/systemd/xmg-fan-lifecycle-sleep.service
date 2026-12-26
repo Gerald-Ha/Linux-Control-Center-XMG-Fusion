@@ -1,0 +1,35 @@
+[Unit]
+Description=XMG FUSION E24 fan lifecycle early suspend preparation and read-only resume observation
+Documentation=file:///usr/share/doc/linux-control-center-xmg/README.md
+Before=sleep.target
+After=xmg-fan-lifecycle.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Early regular restoration + full session/lease/module-reference release +
+# temporary kernel activation lock through the existing FanService socket.
+# This does not by itself guarantee a safe suspend; the kernel PM notifier
+# independently restores/fails closed and refuses unsafe transitions.
+# The "-" prefix is intentional: a controlled fan prepare failure (for example
+# fault_mode_requires_explicit_recovery) must not put this oneshot into the
+# failed state, because systemd then skips ExecStop on resume. ExecStop also
+# restores the applied keyboard RGB state, which must not depend on fan
+# prepare success. The non-zero ExecMainStatus remains visible in systemctl
+# status/journal, and the kernel PM notifier remains the independent fan
+# safety layer.
+ExecStart=-/usr/lib/linux-control-center-xmg/xmg_fanctl.py suspend-prepare
+# Post-resume/sleep-end handling: strictly read-only hardware observation
+# first, then safe cancellation only if the early userspace preparation never
+# entered kernel PM (fresh full read-only verification, no EC writes, no fault
+# clearing, no activation release at 0x28). Kernel PM-active/resume-pending is
+# refused by suspend-cancel.
+ExecStop=-/bin/sh -c "/usr/lib/linux-control-center-xmg/xmg_fanctl.py resume-observe; /usr/lib/linux-control-center-xmg/xmg_fanctl.py suspend-cancel"
+# Reapply the last explicitly applied keyboard RGB state after suspend/
+# hibernate resume (the ITE controller loses its volatile state across
+# suspend power loss; no audio capture is started by this restore).
+ExecStop=-/usr/bin/python3 -I /usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py --restore-saved
+
+[Install]
+WantedBy=sleep.target

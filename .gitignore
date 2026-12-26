@@ -1,0 +1,51 @@
+# Cargo build outputs and local caches
+/target/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+
+# Debian package build artifacts
+/packaging/out/
+*.deb
+*.ddeb
+*.buildinfo
+*.changes
+*.sha256
+
+# Kernel module / kbuild artifacts
+*.ko
+*.kmod
+*.o
+*.mod
+*.mod.c
+*.order
+*.symvers
+.*.cmd
+..module-common.o.cmd
+
+# Logs, temporary files, local IDE/config files
+*.log
+*.tmp
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/
+.claude/
+temp/
+
+# Additional kernel build artifacts
+.tmp_versions/
+*.ko.*
+
+# Local environment and Python virtual environments
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Test coverage artifacts
+.coverage
+htmlcov/

@@ -1,0 +1,25 @@
+Source: linux-control-center-xmg
+Section: system
+Priority: optional
+Maintainer: Gerald Hasani <contact@gerald-hasani.com>
+Build-Depends: cargo, rustc, dpkg-dev, python3, python3-pil, desktop-file-utils
+Standards-Version: 4.7.0
+Homepage: https://gerald-hasani.com/
+Vcs-Git: https://github.com/Gerald-Ha/linux-control-center-xmg.git
+Vcs-Browser: https://github.com/Gerald-Ha/linux-control-center-xmg
+
+Package: linux-control-center-xmg
+Maintainer: Gerald Hasani <contact@gerald-hasani.com>
+Homepage: https://gerald-hasani.com/
+Architecture: amd64
+Depends: python3 (>= 3.10), pkexec, polkitd, dkms, build-essential, linux-headers-generic | linux-headers-generic-hwe-26.04 | linux-headers-amd64, udev, libc6, libgcc-s1, libxcb1, libxau6, libxdmcp6, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1
+Section: system
+Priority: optional
+Description: Linux Control Center for XMG FUSION (E24)
+ Native Rust/GPUI hardware control center for the XMG FUSION (E24),
+ including cooling and Fan Boost, native battery charging profiles,
+ keyboard RGB lighting, CPU Turbo and optional hibernate setup/removal.
+ .
+ The package builds the qualified lifecycle kernel modules through DKMS
+ for the running and future kernels, installs the privileged helper and
+ systemd services, and provides desktop menu and system tray integration.

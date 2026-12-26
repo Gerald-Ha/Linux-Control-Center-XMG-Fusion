@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Gerald Hasani
+
+set -e
+case "$1" in
+    remove|purge)
+        rm -rf /run/xmg-rgb-native /run/xmg-fan-lifecycle /run/lcc 2>/dev/null || true
+        for f in /etc/modules-load.d/xmg-fan-lifecycle.conf /etc/modules-load.d/xmg-battery-lifecycle.conf; do
+            if [ -L "$f" ] && [ "$(readlink "$f")" = "/dev/null" ]; then rm -f "$f"; fi
+        done
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+case "$1" in
+    purge)
+        # Package system configuration/state is removed on purge only.
+        # Per-user ~/.config/lcc profiles are never touched.
+        rm -rf /etc/lcc /var/lib/lcc 2>/dev/null || true
+        if [ ! -f /var/lib/xmg-fan-lifecycle/hibernate-setup/managed_installation.json ]; then
+            rm -rf /var/lib/xmg-fan-lifecycle /var/backups/xmg-hibernate-setup 2>/dev/null || true
+        fi
+        ;;
+esac
+exit 0

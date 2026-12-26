@@ -1,0 +1,14 @@
+[Unit]
+Description=Linux Control Center for XMG RGB protected runtime bundle
+Documentation=file:///usr/share/doc/linux-control-center-xmg/README.md
+After=local-fs.target systemd-udevd.service
+ConditionPathExists=/usr/lib/linux-control-center-xmg/rgb-native-source/manifest.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/bin/python3 -I /usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py --restore-saved
+TimeoutStartSec=45
+
+[Install]
+WantedBy=multi-user.target

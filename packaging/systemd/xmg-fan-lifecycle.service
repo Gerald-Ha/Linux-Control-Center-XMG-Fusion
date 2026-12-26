@@ -1,0 +1,38 @@
+[Unit]
+Description=XMG FUSION E24 productive fan lifecycle service
+Documentation=file:///usr/share/doc/linux-control-center-xmg/README.md
+After=systemd-modules-load.service
+Requires=systemd-modules-load.service
+
+[Service]
+Type=simple
+# Module load itself performs no EC writes and never activates ownership/custom.
+ExecStartPre=/usr/sbin/modprobe xmg_fan_lifecycle
+ExecStartPre=/usr/sbin/modprobe xmg_battery_lifecycle
+ExecStart=/usr/lib/linux-control-center-xmg/xmg_fan_service.py --socket /run/xmg-fan-lifecycle/control.sock --state-dir /var/lib/xmg-fan-lifecycle --lease-ms 15000 --heartbeat-s 5 --rgb-inactivity-socket /run/xmg-fan-lifecycle/rgb-inactivity.sock --rgb-setup-script /usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=3
+# SIGTERM is handled by the service: active hardware is restored to firmware
+# automatic before exit. If the process crashes/hangs, the independent kernel
+# lease expires and restores retained-table automatic control.
+KillSignal=SIGTERM
+TimeoutStopSec=25
+RuntimeDirectory=xmg-fan-lifecycle
+RuntimeDirectoryMode=0711
+StateDirectory=xmg-fan-lifecycle
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectSystem=strict
+# The existing root RGB backend coordinates the shared hidraw session lock at
+# /run/lock/xmg-rgb-native-hidraw*.lock. ProtectSystem=strict makes /run
+# read-only; only this lock directory is writable in addition to the listed
+# service paths so RGB inactivity off/restore works inside the sandbox.
+ReadWritePaths=/run/xmg-fan-lifecycle /var/lib/xmg-fan-lifecycle /sys/kernel/xmg_fan_lifecycle /sys/kernel/xmg_battery_lifecycle /run/lock
+ProtectKernelTunables=no
+ProtectKernelModules=no
+
+[Install]
+WantedBy=multi-user.target

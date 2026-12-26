@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Control Center for XMG
+Name[de]=Linux Control Center für XMG
+GenericName=Hardware Control Center
+GenericName[de]=Hardware-Systemsteuerung
+Comment=Native control center for cooling, battery, keyboard lighting and system settings on XMG FUSION (E24)
+Comment[de]=Natives Control Center für Kühlung, Akku, Tastaturbeleuchtung und Systemeinstellungen auf dem XMG FUSION (E24)
+Exec=lcc
+TryExec=lcc
+Icon=linux-control-center-xmg
+Terminal=false
+Categories=System;Monitor;
+Keywords=XMG;Fusion;Fan;Cooling;Battery;RGB;Keyboard;Telemetry;Control Center;
+Keywords[de]=XMG;Fusion;Lüfter;Kühlung;Akku;RGB;Tastatur;Telemetrie;Systemsteuerung;
+StartupNotify=true
+StartupWMClass=linux-control-center-xmg
+X-GNOME-UsesNotifications=false
+X-Developer-Website=https://gerald-hasani.com/

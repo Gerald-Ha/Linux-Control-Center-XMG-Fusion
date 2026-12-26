@@ -1,0 +1,30 @@
+// Narrow polkit rules for Linux Control Center XMG.
+// Other pkexec programs keep the distribution default. Hardware actions are
+// still restricted by the helper's allowlist and DMI fingerprint.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/lib/linux-control-center-xmg/lcc-helper.py") {
+        if (subject.local && subject.active &&
+            (subject.isInGroup("sudo") || subject.isInGroup("admin") || subject.isInGroup("wheel"))) {
+            return polkit.Result.AUTH_SELF_KEEP;
+        }
+    }
+    return polkit.Result.NOT_HANDLED;
+});
+
+// Ubuntu's /usr/share/polkit-1/rules.d/com.ubuntu.desktop.rules unconditionally
+// denies the logind hibernate actions even though the shipped logind policy
+// grants active local users `allow_active=yes`. This rule is evaluated first
+// (50- sorts before com.ubuntu...) and restores that standard active-local
+// administrator authorization only for the two actions needed by logind's
+// Hibernate(true) call. It does not grant hibernate-ignore-inhibit or any
+// other logind action; inhibitors and multi-user checks remain enforced.
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.login1.hibernate" ||
+         action.id == "org.freedesktop.login1.hibernate-multiple-sessions") &&
+        subject.local && subject.active &&
+        (subject.isInGroup("sudo") || subject.isInGroup("admin") || subject.isInGroup("wheel"))) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

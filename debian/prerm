@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Gerald Hasani
+
+set -e
+case "$1" in
+    remove|upgrade|deconfigure)
+        exec /usr/bin/python3 -I /usr/lib/linux-control-center-xmg/lcc-maintain.py prerm "$1"
+        ;;
+esac
+exit 0

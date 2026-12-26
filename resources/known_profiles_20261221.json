@@ -1,0 +1,61 @@
+{
+  "profiles": {
+    "diagnostic_xmg_v2": {
+      "category": "temperature_dependent_curve",
+      "layout": "xmg_transition_v1",
+      "physical_status": "physically_verified_upward_inconclusive_downward_verified",
+      "sha256": "ae85dffd6a2ea34653a02aba45444ad10d08b8258a8eed657c2b428222709634",
+      "table_hex": "3affffffffffffffffffffffffffffff0038ffffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c82fffffffffffffffffffffffffffffff002effffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "diagnostic_xmg_v3": {
+      "category": "temperature_dependent_curve",
+      "layout": "xmg_transition_v1",
+      "physical_status": "physically_verified_downward_verified_upward_safety_aborted",
+      "sha256": "3559687dbaddc10c2889cd909d1632fe78e05310450b2a63d584cc1f863216aa",
+      "table_hex": "39ffffffffffffffffffffffffffffff0038ffffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c82fffffffffffffffffffffffffffffff002effffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "diagnostic_xmg_v4_cpu64_60": {
+      "category": "temperature_dependent_curve",
+      "layout": "xmg_transition_v1",
+      "physical_status": "offline_candidate_pending_physical_qualification",
+      "sha256": "5432c1afa9ea34cec71f42ea254dd120a9aa95bd38e6af0d69d918fc0829cf0a",
+      "table_hex": "40ffffffffffffffffffffffffffffff003cffffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c82fffffffffffffffffffffffffffffff002effffffffffffffffffffffffffffa0b4c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "fixed_100_100": {
+      "category": "fixed_duty",
+      "layout": "fixed_duty_universal_v1",
+      "physical_status": "physically_verified_fixed_duty_layout",
+      "sha256": "8c1d5c257be7b53a2f0c69b529b244501d604b46e6af92d3606a9f702a339862",
+      "table_hex": "7375767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c87875767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "fixed_60_80": {
+      "category": "fixed_duty",
+      "layout": "fixed_duty_universal_v1",
+      "physical_status": "physically_verified_fixed_duty_layout",
+      "sha256": "f0636fa9b5d4cc6bb0277f45471d92d80584404fadaf55d43c7a11556e7d32da",
+      "table_hex": "7375767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f80818278c8c8c8c8c8c8c8c8c8c8c8c8c8c8c87875767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182a0c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "fixed_80_60": {
+      "category": "fixed_duty",
+      "layout": "fixed_duty_universal_v1",
+      "physical_status": "physically_verified_fixed_duty_layout",
+      "sha256": "b492bfc0a6259d8322853cbb690d0320d954137a8813105afd5a9c78c3506ff1",
+      "table_hex": "7375767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182a0c8c8c8c8c8c8c8c8c8c8c8c8c8c8c87875767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f80818278c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    },
+    "fixed_80_80": {
+      "category": "fixed_duty",
+      "layout": "fixed_duty_universal_v1",
+      "physical_status": "physically_verified_fixed_duty_layout",
+      "sha256": "ff7888791ecb3fbc77b657ff4b498819f7df0258cc9642996e88bc19bea19c9d",
+      "table_hex": "7375767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182a0c8c8c8c8c8c8c8c8c8c8c8c8c8c8c87875767778797a7b7c7d7e7f80818283007475767778797a7b7c7d7e7f808182a0c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+      "table_len": 96
+    }
+  },
+  "schema": "xmg-phase35-known-profile-registry-v1"
+}

@@ -1,0 +1,24 @@
+linux-control-center-xmg (5.1.11) resolute; urgency=medium
+
+  * Initial public release of Linux Control Center for XMG.
+  * Native Linux support for the XMG FUSION E24, with component-based
+    hardware detection and experimental RGB support on compatible devices.
+  * Custom CPU and GPU fan curves, fan profiles, Fan Boost and automatic
+    thermal protection. Fan control uses a dedicated DKMS kernel module.
+  * High Capacity, Balanced and Eco battery charging profiles through a
+    separate DKMS kernel module.
+  * Per-key RGB lighting, keyboard effects, Music mode and an optional
+    inactivity timeout. Restore saved lighting after boot and resume.
+  * Hardware monitoring, CPU Turbo control and optional integration with
+    power-profiles-daemon.
+  * Configurable hibernation setup with dedicated swap and safe removal
+    of LCC-managed configuration.
+  * Native system tray with fan and charging status, Fan Boost, suspend
+    and hibernate actions. Optional start at login in the system tray.
+  * English and German interface, responsive layouts and update notifications.
+  * Safe package upgrade and removal, including restoration of firmware
+    control and cleanup of LCC-managed kernel modules.
+  * Self-contained source tree with runtime and kernel module sources.
+  * Released under GPL-2.0-or-later.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Fri, 25 Dec 2026 23:55:00 +0100

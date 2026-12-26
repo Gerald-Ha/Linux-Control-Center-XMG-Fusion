@@ -1,0 +1,4 @@
+# Keep the XMG FUSION E24 ITE RGB HID interface root-only.
+# All keyboard lighting access goes through the reviewed lcc-helper.py path;
+# no unprivileged desktop process is granted direct hidraw access.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="600b", MODE="0600", OWNER="root", GROUP="root", TAG-="uaccess"

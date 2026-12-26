@@ -1,0 +1,7 @@
+PACKAGE_NAME="linux-control-center-xmg"
+PACKAGE_VERSION="@DKMS_VERSION@"
+BUILT_MODULE_NAME[0]="xmg_fan_lifecycle"
+BUILT_MODULE_NAME[1]="xmg_battery_lifecycle"
+DEST_MODULE_LOCATION[0]="/updates/dkms"
+DEST_MODULE_LOCATION[1]="/updates/dkms"
+AUTOINSTALL="yes"
