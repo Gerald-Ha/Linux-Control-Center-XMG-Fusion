@@ -7,7 +7,7 @@ ConditionPathExists=/usr/lib/linux-control-center-xmg/rgb-native-source/manifest
 [Service]
 Type=oneshot
 RemainAfterExit=no
-ExecStart=/usr/bin/python3 -I /usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py --restore-saved
+ExecStart=/usr/bin/python3 -I /usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py --restore-saved --verify-boot-brightness
 TimeoutStartSec=45
 
 [Install]

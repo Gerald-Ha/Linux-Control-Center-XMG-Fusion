@@ -2745,7 +2745,7 @@ checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
 
 [[package]]
 name = "linux-control-center-xmg"
-version = "5.1.16"
+version = "5.1.22"
 dependencies = [
  "async-channel",
  "gpui",

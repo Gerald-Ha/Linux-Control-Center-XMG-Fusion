@@ -29,6 +29,8 @@ RGB_SNAPSHOT_PATH = Path("/var/lib/lcc/rgb-applied.json")
 RGB_HELPER_PATH = Path("/usr/lib/linux-control-center-xmg/lcc-helper.py")
 RGB_SNAPSHOT_SCHEMA = "lcc-rgb-applied-v1"
 RGB_SNAPSHOT_MAX_BYTES = 131072
+BOOT_RGB_SETTLE_S = 5.0
+BOOT_RGB_RETRY_SETTLE_S = 2.0
 EXPECTED_FILES = {
     "rgb_native_privileged_backend.py",
     "xmg_core/__init__.py",
@@ -263,6 +265,8 @@ def _hidraw_device_present() -> bool:
 def restore_applied_rgb(
     snapshot_path: Path = RGB_SNAPSHOT_PATH,
     helper_path: Path = RGB_HELPER_PATH,
+    *,
+    verify_boot_brightness: bool = False,
 ) -> bool:
     """Reapply the last explicitly applied RGB state once at boot.
 
@@ -292,7 +296,7 @@ def restore_applied_rgb(
     # be acknowledged without lighting the keyboard.
     restore_params["preserve_applied_snapshot"] = True
     restore_params["restore_reinitialize"] = True
-    payload = json.dumps({"command": "rgb-apply", "params": restore_params}, separators=(",", ":")) + "\n"
+    payload = {"command": "rgb-apply", "params": restore_params}
     last_detail = "unknown"
     for attempt in range(12):
         if not _hidraw_device_present():
@@ -300,37 +304,63 @@ def restore_applied_rgb(
             if attempt < 11:
                 time.sleep(0.5)
             continue
-        try:
-            proc = subprocess.run(
-                ["/usr/bin/python3", "-I", str(helper_path)],
-                input=payload, text=True, capture_output=True, timeout=30.0,
-                env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
-            )
-        except Exception as exc:
-            last_detail = f"{type(exc).__name__}: {exc}"
-            if attempt < 7:
-                time.sleep(0.5)
-            continue
-        line = ""
-        for line_candidate in reversed((proc.stdout or "").splitlines()):
-            if line_candidate.strip().startswith("{"):
-                line = line_candidate.strip()
-                break
-        try:
-            resp = json.loads(line) if line else {}
-        except Exception:
-            resp = {}
-        if proc.returncode == 0 and resp.get("ok") is True:
+        rc, resp, stderr = _run_rgb_helper_once(helper_path, payload)
+        if rc == 0 and resp.get("ok") is True:
+            if verify_boot_brightness and params.get("power") is not False:
+                return _verify_boot_brightness(snapshot_path, params, helper_path, payload)
             sys.stderr.write("lcc-rgb-bundle-setup: restored saved RGB state\n")
             return True
-        code = resp.get("code") or (line[:180] if line else "no response")
-        detail = resp.get("detail")
-        last_detail = f"rc={proc.returncode} {code}"
+        code = resp.get("code") or "no response"
+        detail = resp.get("detail") or stderr
+        last_detail = f"rc={rc} {code}"
         if isinstance(detail, str) and detail:
             last_detail += f": {detail[:180]}"
         if attempt < 11:
             time.sleep(0.5)
     sys.stderr.write(f"lcc-rgb-bundle-setup: RGB restore failed (snapshot preserved): {last_detail}\n")
+    return False
+
+
+def _read_rgb_brightness() -> int:
+    backend = BUNDLE_ROOT / "rgb_native_privileged_backend.py"
+    proc = subprocess.run(
+        ["/usr/bin/python3", "-I", str(backend), "--authorized-hardware-session",
+         "--observe-brightness"],
+        stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=5.0,
+        env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    reply = json.loads(proc.stdout)
+    if (proc.returncode != 0 or reply.get("ok") is not True or
+            type(reply.get("brightness")) is not int):
+        raise BundleError(str(reply.get("code") or "invalid brightness response"))
+    return reply["brightness"]
+
+
+def _verify_boot_brightness(snapshot_path: Path, params: dict,
+                            helper_path: Path, payload: dict) -> bool:
+    prefix = "lcc-rgb-bundle-setup:"
+    try:
+        expected = params["brightness_code"]
+        for attempt, delay in enumerate((BOOT_RGB_SETTLE_S, BOOT_RGB_RETRY_SETTLE_S)):
+            time.sleep(delay)
+            if _load_rgb_snapshot(snapshot_path) != params:
+                sys.stderr.write(f"{prefix} boot brightness check skipped (saved profile changed)\n")
+                return True
+            observed = _read_rgb_brightness()
+            if observed == expected:
+                sys.stderr.write(f"{prefix} saved RGB brightness verified: {observed}\n")
+                return True
+            if attempt == 0:
+                sys.stderr.write(f"{prefix} boot brightness {observed}, expected {expected}; retrying once\n")
+                if _load_rgb_snapshot(snapshot_path) != params:
+                    sys.stderr.write(f"{prefix} boot RGB retry skipped (saved profile changed)\n")
+                    return True
+                rc, reply, _ = _run_rgb_helper_once(helper_path, payload)
+                if rc != 0 or reply.get("ok") is not True:
+                    raise BundleError(str(reply.get("code") or "RGB reapply failed"))
+        sys.stderr.write(f"{prefix} RGB brightness still {observed} after retry; expected {expected}\n")
+    except Exception as exc:
+        sys.stderr.write(f"{prefix} boot RGB brightness unverified: {type(exc).__name__}: {exc}\n")
     return False
 
 
@@ -400,8 +430,85 @@ def rgb_inactivity_action(
             "helper_rc": rc}
 
 
+def _snapshot_expects_lighting(params: dict | None) -> bool:
+    """True only for a saved non-Music state that should keep lighting on."""
+    return bool(params) and params.get("power") is True and \
+        params.get("brightness_code") in (8, 22, 36, 50) and \
+        str(params.get("effect", "")).strip().lower() != "music"
+
+
+def auto_restore_saved_rgb(
+    snapshot_path: Path = RGB_SNAPSHOT_PATH,
+    helper_path: Path = RGB_HELPER_PATH,
+) -> dict:
+    """Recover the saved lighting after the controller's own idle-off.
+
+    First sends the verified standalone brightness frame and verifies the
+    0x88 readback. Only if that does not restore the brightness is the full
+    qualified reinitialize/apply sequence (always preserving the root boot
+    snapshot) used as fallback. Never writes the snapshot.
+    """
+    try:
+        params = _load_rgb_snapshot(snapshot_path)
+    except Exception as exc:
+        return {"ok": False, "action": "auto_restore", "error": "snapshot_refused",
+                "detail": type(exc).__name__}
+    if not _snapshot_expects_lighting(params):
+        return {"ok": True, "action": "auto_restore", "skipped": True}
+    if not helper_path.is_file() or helper_path.is_symlink():
+        return {"ok": False, "action": "auto_restore", "error": "helper_missing"}
+    code = params["brightness_code"]
+    rc, resp, detail = _run_rgb_helper_once(
+        helper_path, {"command": "rgb-brightness", "params": {"brightness_code": code}})
+    if rc == 0 and resp.get("ok") is True:
+        try:
+            observed = _read_rgb_brightness()
+        except Exception:
+            # Another operation likely owns the HID session right now; do not
+            # race it with a fallback profile write.
+            return {"ok": True, "action": "auto_restore", "brightness": code,
+                    "method": "brightness", "verified": False}
+        if observed == code:
+            return {"ok": True, "action": "auto_restore", "brightness": code,
+                    "method": "brightness", "verified": True}
+    if _load_rgb_snapshot(snapshot_path) != params:
+        return {"ok": True, "action": "auto_restore", "skipped": True}
+    restore_params = dict(params)
+    restore_params["preserve_applied_snapshot"] = True
+    restore_params["restore_reinitialize"] = True
+    rc2, resp2, detail2 = _run_rgb_helper_once(
+        helper_path, {"command": "rgb-apply", "params": restore_params})
+    if rc2 == 0 and resp2.get("ok") is True:
+        return {"ok": True, "action": "auto_restore", "brightness": code,
+                "method": "reinitialize"}
+    return {"ok": False, "action": "auto_restore",
+            "error": str(resp2.get("code") or resp.get("code") or "helper_failed"),
+            "detail": str(resp2.get("detail") or detail2 or resp.get("detail") or detail)[:240]}
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args == ["--rgb-keepalive"]:
+        # The protected backend checks the boot-seeded bundle before opening
+        # HID. This path only observes; it never applies a profile.
+        try:
+            params = _load_rgb_snapshot()
+            if not _snapshot_expects_lighting(params):
+                result = {"ok": True, "skipped": True}
+            else:
+                result = {"ok": True, "brightness": _read_rgb_brightness()}
+        except Exception as exc:
+            result = {"ok": False, "error": str(exc)[:160]}
+        print(json.dumps(result, separators=(",", ":")))
+        return 0 if result["ok"] else 1
+    if args == ["--rgb-auto-restore"]:
+        try:
+            result = auto_restore_saved_rgb()
+        except Exception as exc:
+            result = {"ok": False, "action": "auto_restore", "error": "exception",
+                      "detail": type(exc).__name__}
+        print(json.dumps(result, separators=(",", ":"), sort_keys=True))
+        return 0 if result.get("ok") is True else 1
     try:
         seed()
     except Exception as exc:
@@ -422,7 +529,7 @@ def main() -> int:
         return 0 if result.get("ok") is True else 1
     if "--restore-saved" in args:
         try:
-            restore_applied_rgb()
+            restore_applied_rgb(verify_boot_brightness="--verify-boot-brightness" in args)
         except Exception as exc:
             # Never turn a lighting restore failure into a failed boot service.
             sys.stderr.write(f"lcc-rgb-bundle-setup: RGB restore exception: {type(exc).__name__}: {exc}\n")

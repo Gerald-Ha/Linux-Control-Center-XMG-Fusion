@@ -139,6 +139,16 @@ def build_server_for_transport(transport, *, limits=None):
     return NativeRgbLineProtocolServer(backend, limits=lim)
 
 
+def observe_brightness(transport) -> int:
+    from xmg_core.control_center.rgb_native_protocol import (
+        BRIGHTNESS_LEVELS, CMD_OBSERVE, encode_observe,
+    )
+    response = transport.exchange_feature(encode_observe())
+    if len(response) != 8 or response[0] != CMD_OBSERVE or response[4] not in BRIGHTNESS_LEVELS:
+        raise ValueError("unrecognized ITE brightness reply")
+    return response[4]
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         _verify_bundle_checks()
@@ -147,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Privileged XMG native RGB JSON-line helper")
     parser.add_argument("--authorized-hardware-session", action="store_true",
                         help="explicit owner-authorized live RGB session flag")
+    parser.add_argument("--observe-brightness", action="store_true",
+                        help="read the current brightness with a single ITE status query")
     parser.add_argument("--timeout-s", type=float, default=2.0)
     args = parser.parse_args(argv)
     if not args.authorized_hardware_session:
@@ -160,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         return _emit_error("device_preflight_failed", f"{type(exc).__name__}: {exc}")
     try:
         with device:
+            if args.observe_brightness:
+                print(json.dumps({"ok": True, "brightness": observe_brightness(device)}))
+                return 0
             server = build_server_for_transport(device)
             summary = server.serve(sys.stdin, sys.stdout)
         sys.stdout.write(json.dumps({"ok": True, "event": "session_ended",

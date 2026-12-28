@@ -1371,7 +1371,7 @@ Durch diese Aufteilung bleibt die grafische Anwendung von der eigentlichen Hardw
 
 ### 15.2 Funktionsumfang der Anwendung
 
-Die Ergebnisse der Forschungsarbeit flossen in den Linux Control Center for XMG (LCC) ein. Die Version **5.1.16** wird unter dem Paketnamen `linux-control-center-xmg` bereitgestellt und steht unter der Lizenz GPL-2.0-or-later.
+Die Ergebnisse der Forschungsarbeit flossen in den Linux Control Center for XMG (LCC) ein. Die Version **5.1.22** wird unter dem Paketnamen `linux-control-center-xmg` bereitgestellt und steht unter der Lizenz GPL-2.0-or-later.
 
 Die Anwendung umfasst folgende Funktionen:
 

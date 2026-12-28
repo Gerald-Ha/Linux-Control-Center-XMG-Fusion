@@ -1,12 +1,79 @@
-## LCC 5.1.16 – Changes since 5.1.11
+linux-control-center-xmg (5.1.22) resolute; urgency=medium
 
-- **Custom fan curves return after cooldown.** When temperatures stay high, the firmware temporarily takes over. LCC restores the custom curve once all monitored temperatures have stayed at or below 78 °C for 30 seconds. After a repeat event, it waits two minutes. The existing safety limits still apply.
-- **Keyboard lighting stays on when the inactivity timer is disabled.** LCC keeps the RGB interface open and reconnects if Linux detects the device again.
-- **Package upgrades preserve the saved fan profile.** The installer now accepts a correctly restored startup profile. Previously, it could report an installation error even though the service was already running.
+  * Improve keyboard RGB stability and recovery when the ITE controller
+    turns off the lighting after approximately 10 minutes of key inactivity.
+  * Restore brightness using the standalone brightness command, with the
+    verified controller reinitialization sequence as fallback.
+  * Verify keyboard brightness after boot and retry the saved lighting
+    configuration once if the reported brightness does not match.
+  * Periodically query the ITE controller while keyboard lighting is enabled.
+    Pause monitoring during the configured LCC inactivity blackout.
+  * Log brightness changes and automatic lighting recovery in the lifecycle
+    service for easier diagnosis.
+  * Automatically resume the last explicitly applied Music effect after
+    login, application restart, suspend and hibernate.
+  * Start and restore Music through a restricted root-service Unix socket,
+    without requiring an additional password prompt during autostart.
+  * Refresh Music brightness every 15 seconds to prevent the controller's
+    built-in idle timeout from turning off the lighting during playback.
+  * Reinitialize the ITE controller after sleep-related power loss before
+    resuming Music frames.
+  * Release stale Music sessions after resume and retry restoration if the
+    root sleep hook is still completing its hardware restore.
+  * Preserve the last applied non-Music lighting configuration independently
+    of Music sessions and temporary lighting changes.
+  * Clear automatic Music restoration when the user explicitly stops Music
+    or applies a different lighting effect.
 
- -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 17:15:00 +0100
+ -- Gerald Hasani <contact@gerald-hasani.com>  Mon, 28 Dec 2026 20:35:00 +0100
 
+linux-control-center-xmg (5.1.16) resolute; urgency=medium
 
+  * Accept a verified fan session matching the enabled boot-restore target
+    during post-install verification, including the corresponding battery
+    state under fan ownership.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 16:54:00 +0100
+
+linux-control-center-xmg (5.1.15) resolute; urgency=medium
+
+  * Treat a sustained kernel temperature warning as a temporary handoff
+    after verified restoration of firmware automatic cooling.
+  * Require stable host and EC temperatures before reapplying the curve.
+    Hard kernel limits and sensor, fan and restore faults retain their
+    existing manual review path.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 16:49:51 +0100
+
+linux-control-center-xmg (5.1.14) resolute; urgency=medium
+
+  * Resume a saved fan curve after a second valid thermal event instead of
+    leaving it in firmware automatic for the rest of the session. Repeat
+    events require 120 seconds at or below 78 C before reactivation.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 16:30:01 +0100
+
+linux-control-center-xmg (5.1.13) resolute; urgency=medium
+
+  * Keep the saved fan curve eligible for automatic recovery during sustained
+    heat while firmware controls cooling. Require 30 seconds at or below
+    78 C before reapplying the curve and bound repeated thermal precheck failures.
+  * Reopen the ITE RGB interface if the hidraw device node is replaced.
+  * Preserve the saved fan boot-restore target during package maintenance.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 16:13:42 +0100
+
+linux-control-center-xmg (5.1.12) resolute; urgency=medium
+
+  * Fix thermal safety temporary recovery: require confirmed consecutive hold
+    hazards before permanent firmware-automatic fallback, so transient host
+    thermal spikes restore the saved custom fan curve again.
+  * Keep the ITE RGB HID interface open in the root lifecycle service so the
+    controller's idle timeout no longer switches the keyboard lighting off
+    when the inactivity timeout is disabled.
+  * Log RGB inactivity bridge commands for diagnostics.
+
+ -- Gerald Hasani <contact@gerald-hasani.com>  Sat, 26 Dec 2026 15:50:00 +0100
 
 linux-control-center-xmg (5.1.11) resolute; urgency=medium
 

@@ -192,6 +192,14 @@ pub fn sanitize_config(mut cfg: AppConfig) -> AppConfig {
     {
         cfg.last_applied_rgb = None;
     }
+    if cfg.resume_music_after_boot
+        && !cfg
+            .last_rgb_preview
+            .as_ref()
+            .is_some_and(|p| p.effect == RgbEffect::Music)
+    {
+        cfg.resume_music_after_boot = false;
+    }
     cfg.rgb_inactivity_timeout_s =
         crate::rgb_inactivity::RgbInactivityTimeout::from_config_seconds(
             cfg.rgb_inactivity_timeout_s,

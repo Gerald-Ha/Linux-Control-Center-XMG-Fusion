@@ -1366,7 +1366,7 @@ Through this division, the graphical application remains separated from actual h
 
 ### 15.2 Application Feature Set
 
-The research results flowed into the Linux Control Center for XMG (LCC). Version **5.1.16** is provided under the package name `linux-control-center-xmg` and is licensed under GPL-2.0-or-later.
+The research results flowed into the Linux Control Center for XMG (LCC). Version **5.1.22** is provided under the package name `linux-control-center-xmg` and is licensed under GPL-2.0-or-later.
 
 The application includes the following functions:
 

@@ -264,6 +264,9 @@ pub struct LccApp {
     pub rgb_music_child_pid: Arc<AtomicI32>,
     pub rgb_music_restore: Option<RgbProfile>,
     pub rgb_music_restore_flag: Option<Arc<AtomicBool>>,
+    music_autoresume_pending: bool,
+    music_autoresume_retry_at: Option<Instant>,
+    music_autoresume_attempts: u8,
     pub rgb_inactivity: RgbInactivityEngine,
     rgb_inactivity_tx: async_channel::Sender<IdleMonitorEvent>,
     rgb_inactivity_monitor: Option<Task<()>>,
@@ -527,6 +530,11 @@ impl LccApp {
         } else {
             None
         };
+        let music_autoresume_pending = cfg.resume_music_after_boot
+            && cfg
+                .last_rgb_preview
+                .as_ref()
+                .is_some_and(|p| p.effect == RgbEffect::Music);
         let mut app = Self {
             cfg,
             page: initial_page,
@@ -595,6 +603,9 @@ impl LccApp {
             rgb_music_child_pid: Arc::new(AtomicI32::new(0)),
             rgb_music_restore: None,
             rgb_music_restore_flag: None,
+            music_autoresume_pending,
+            music_autoresume_retry_at: None,
+            music_autoresume_attempts: 0,
             rgb_inactivity,
             rgb_inactivity_tx,
             rgb_inactivity_monitor: None,
@@ -713,7 +724,11 @@ impl LccApp {
                             cx.quit();
                             return false;
                         }
-                        if this.tick() {
+                        let mut changed = this.tick();
+                        if this.try_autoresume_music(cx) {
+                            changed = true;
+                        }
+                        if changed {
                             cx.notify();
                         }
                         true
@@ -1921,6 +1936,62 @@ impl LccApp {
         self.save_cfg();
     }
 
+    fn clear_music_resume_after_boot(&mut self) {
+        self.music_autoresume_pending = false;
+        self.music_autoresume_retry_at = None;
+        self.music_autoresume_attempts = 0;
+        if self.cfg.resume_music_after_boot {
+            self.cfg.resume_music_after_boot = false;
+            self.save_cfg();
+        }
+    }
+
+    /// Resume an explicitly applied Music session once after app start when
+    /// the root service exposes its narrow Music socket (no pkexec prompt).
+    /// Waits until the productive snapshot/consent gates allow the write.
+    fn try_autoresume_music(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.music_autoresume_pending {
+            return false;
+        }
+        if !self.is_productive() {
+            self.music_autoresume_pending = false;
+            self.music_autoresume_retry_at = None;
+            return false;
+        }
+        if self.rgb_preview.effect != RgbEffect::Music {
+            self.clear_music_resume_after_boot();
+            return false;
+        }
+        if self
+            .music_autoresume_retry_at
+            .is_some_and(|at| Instant::now() < at)
+        {
+            return false;
+        }
+        if !productive::rgb_music_service_available() {
+            return false;
+        }
+        if self.write_block().is_some() {
+            return false;
+        }
+        if self.pending.is_some()
+            || self.prod_op_rx.is_some()
+            || self.rgb_inactivity_op_rx.is_some()
+            || self.rgb_inactivity_deferred.is_some()
+            || self.rgb_music_running
+            || self
+                .rgb_music_thread
+                .as_ref()
+                .is_some_and(|h| !h.is_finished())
+        {
+            return false;
+        }
+        self.music_autoresume_pending = false;
+        self.music_autoresume_retry_at = None;
+        self.music_autoresume_attempts = self.music_autoresume_attempts.saturating_add(1);
+        self.request_hardware_action(HardwareAction::RgbMusicStart, cx)
+    }
+
     fn sync_rgb_inactivity_applied(&mut self, music_active: bool) {
         let applied = self.cfg.last_applied_rgb.clone();
         self.rgb_inactivity_retry_at = None;
@@ -2159,6 +2230,20 @@ impl LccApp {
         self.rgb_inactivity_deferred = None;
         let actions = self.rgb_inactivity.on_resume();
         self.apply_rgb_inactivity_actions(actions);
+        if self.cfg.resume_music_after_boot
+            && self.rgb_preview.effect == RgbEffect::Music
+            && (self.rgb_music_running || self.rgb_music_thread.is_some())
+        {
+            // Suspend/hibernate power loss resets the ITE controller's
+            // volatile initialization. The persistent Music backend keeps the
+            // hidraw lock, so the sleep hook cannot reinitialize it. Stop the
+            // stale Music session cleanly (releasing the lock/audio capture)
+            // and let the next tick start a fresh initialized Music session.
+            self.rgb_music_request_stop(true);
+            self.music_autoresume_attempts = 0;
+            self.music_autoresume_retry_at = None;
+            self.music_autoresume_pending = true;
+        }
     }
 
     fn tick_rgb_inactivity(&mut self) -> bool {
@@ -2655,6 +2740,7 @@ impl LccApp {
                     && rgb.effect != RgbEffect::Music
                 {
                     self.cfg.last_applied_rgb = Some(rgb.clone());
+                    self.cfg.resume_music_after_boot = false;
                     profile_applied_rgb = Some(rgb);
                 }
                 self.save_cfg();
@@ -2678,6 +2764,7 @@ impl LccApp {
                 if cfg.effect != RgbEffect::Music {
                     self.cfg.last_non_music_rgb_preview = Some(cfg.clone());
                     self.cfg.last_applied_rgb = Some(cfg.clone());
+                    self.cfg.resume_music_after_boot = false;
                     applied_rgb_changed = true;
                     self.save_cfg();
                 }
@@ -3144,14 +3231,37 @@ impl LccApp {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 if g.version != self.rgb_music_version {
-                    Some((g.version, g.running && !g.finished))
+                    Some((g.version,
+                          g.running && !g.finished,
+                          g.running && !g.starting && !g.finished,
+                          g.finished && g.error.is_some()))
                 } else {
                     None
                 }
             };
-            if let Some((version, running)) = music_snapshot {
+            if let Some((version, running, started, failed)) = music_snapshot {
                 self.rgb_music_version = version;
                 self.rgb_music_running = running;
+                if started && self.rgb_preview.effect == RgbEffect::Music
+                    && !self.cfg.resume_music_after_boot
+                {
+                    self.cfg.resume_music_after_boot = true;
+                    self.save_cfg();
+                }
+                if started && self.rgb_preview.effect == RgbEffect::Music {
+                    self.music_autoresume_retry_at = None;
+                }
+                if failed
+                    && self.cfg.resume_music_after_boot
+                    && self.rgb_preview.effect == RgbEffect::Music
+                    && self.music_autoresume_attempts < 5
+                {
+                    // Resume race with the root sleep restore or a transient
+                    // device/audio failure: retry the fresh Music session.
+                    self.music_autoresume_pending = true;
+                    self.music_autoresume_retry_at =
+                        Some(Instant::now() + Duration::from_secs(2));
+                }
                 if running && self.rgb_preview.effect == RgbEffect::Music {
                     if let Some(cfg) = self.rgb_pending_config.take() {
                         self.rgb_lighting_baseline = cfg.clone();
@@ -4642,6 +4752,7 @@ impl LccApp {
                 && effect != RgbEffect::Music
                 && (self.rgb_music_running || self.rgb_music_thread.is_some())
             {
+                self.clear_music_resume_after_boot();
                 self.rgb_music_request_stop(true);
                 self.set_status("music_stopped", vec![], ToastKind::Info);
             }
@@ -4729,6 +4840,7 @@ impl LccApp {
             && self.rgb_preview.effect == RgbEffect::Music
             && (self.rgb_music_running || self.rgb_music_thread.is_some())
         {
+            self.clear_music_resume_after_boot();
             self.rgb_music_request_stop(true);
         }
         self.persist_last_rgb_preview();
@@ -4870,6 +4982,7 @@ impl LccApp {
             }
             self.sync_music_shared();
         } else if self.rgb_music_running || self.rgb_music_thread.is_some() {
+            self.clear_music_resume_after_boot();
             self.rgb_music_request_stop(true);
         }
         self.persist_last_rgb_preview();
@@ -5006,7 +5119,7 @@ impl LccApp {
             return false;
         }
         let profile = self.rgb_preview.clone();
-        let restore_profile = self
+        let previous_non_music = self
             .rgb_music_restore
             .clone()
             .filter(|p| p.effect != RgbEffect::Music)
@@ -5015,12 +5128,13 @@ impl LccApp {
                     .last_non_music_rgb_preview
                     .clone()
                     .filter(|p| p.effect != RgbEffect::Music)
-            })
-            .unwrap_or_else(|| {
-                let mut off = RgbProfile::initial();
-                off.power = false;
-                off
             });
+        let restore_is_fallback = previous_non_music.is_none();
+        let restore_profile = previous_non_music.unwrap_or_else(|| {
+            let mut off = RgbProfile::initial();
+            off.power = false;
+            off
+        });
         let session_id = format!(
             "{}-{}",
             std::process::id(),
@@ -5079,7 +5193,7 @@ impl LccApp {
             let mut last_levels = [0u8; 7];
             let res: Result<(), String> = (|| {
                 start_attempted = true;
-                productive::run_helper("music-start", start_params)
+                productive::run_music_helper("music-start", start_params)
                     .map_err(|e| t(lang, e.key()).to_string())?;
                 let mut capture = rgb_music::MusicCapture::open()?;
                 child_pid2.store(capture.pid() as i32, Ordering::Relaxed);
@@ -5094,8 +5208,19 @@ impl LccApp {
                 let mut current_custom: Option<[[[u8; 3]; 21]; 6]> = None;
                 let period = Duration::from_millis(50);
                 let mut next = Instant::now();
+                let mut next_brightness_keepalive = Instant::now() + Duration::from_secs(15);
                 while !stop2.load(Ordering::Relaxed) {
                     let now = Instant::now();
+                    if now >= next_brightness_keepalive {
+                        // The ITE controller's built-in key-idle off can drop
+                        // brightness while Music owns the HID session. Refresh
+                        // the session brightness without disturbing rows/audio.
+                        let _ = productive::run_music_helper(
+                            "music-keepalive",
+                            serde_json::json!({"session_id": session_id}),
+                        );
+                        next_brightness_keepalive = now + Duration::from_secs(15);
+                    }
                     if now < next {
                         let wait = (next - now).min(Duration::from_millis(15));
                         std::thread::sleep(wait);
@@ -5136,7 +5261,7 @@ impl LccApp {
                             break;
                         }
                         let hex = rgb_music::payload_hex(&payload);
-                        productive::run_helper(
+                        productive::run_music_helper(
                             "music-row",
                             serde_json::json!({
                                 "row_index": row,
@@ -5176,7 +5301,7 @@ impl LccApp {
                 // Session-tagged stop: a stale worker must never kill a newer
                 // Music backend or overwrite its row stream with the previous
                 // effect. The helper applies the same guard to row/restore.
-                let stop = productive::run_helper(
+                let stop = productive::run_music_helper(
                     "music-stop",
                     serde_json::json!({"session_id": session_id}),
                 );
@@ -5191,14 +5316,34 @@ impl LccApp {
                             == Some("stale_music_session")
                     });
                 if restore_flag2.load(Ordering::Relaxed) && !stop_ignored {
-                    let mut params = rgb_mapping::rgb_request_params(&restore_profile);
-                    if let Some(obj) = params.as_object_mut() {
-                        obj.insert(
-                            "music_restore_session_id".into(),
-                            serde_json::json!(session_id),
-                        );
+                    let restored_via_service = if productive::rgb_inactivity_service_available() {
+                        productive::run_rgb_inactivity_command(
+                            "rgb-inactivity-restore",
+                            Duration::from_secs(25),
+                        )
+                        .is_ok()
+                    } else {
+                        false
+                    };
+                    if !restored_via_service && !productive::rgb_inactivity_service_available() {
+                        // Authenticated helper fallback when the root service
+                        // socket is unavailable. The synthetic off fallback
+                        // must never replace the root boot snapshot.
+                        let mut params = rgb_mapping::rgb_request_params(&restore_profile);
+                        if let Some(obj) = params.as_object_mut() {
+                            obj.insert(
+                                "music_restore_session_id".into(),
+                                serde_json::json!(session_id),
+                            );
+                            if restore_is_fallback {
+                                obj.insert(
+                                    "preserve_applied_snapshot".into(),
+                                    serde_json::json!(true),
+                                );
+                            }
+                        }
+                        let _ = productive::run_helper("rgb-apply", params);
                     }
-                    let _ = productive::run_helper("rgb-apply", params);
                 }
             }
             child_pid2.store(0, Ordering::Relaxed);
@@ -5243,6 +5388,7 @@ impl LccApp {
             if p.effect != RgbEffect::Music
                 && (self.rgb_music_running || self.rgb_music_thread.is_some())
             {
+                self.clear_music_resume_after_boot();
                 self.rgb_music_request_stop(true);
             }
             self.rgb_preview = p;
@@ -5390,6 +5536,7 @@ impl LccApp {
                 return;
             }
             if self.rgb_music_running || self.rgb_music_thread.is_some() {
+                self.clear_music_resume_after_boot();
                 self.rgb_music_request_stop(true);
             }
         }

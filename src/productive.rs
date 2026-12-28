@@ -775,6 +775,89 @@ fn run_helper_session(path: &Path, payload: &str) -> Result<Value, HelperError> 
     Err(HelperError::OperationFailed)
 }
 
+pub const DEFAULT_RGB_MUSIC_SOCKET: &str = "/run/xmg-fan-lifecycle/rgb-music.sock";
+
+pub fn rgb_music_socket_path() -> PathBuf {
+    if let Ok(v) = std::env::var("LCC_RGB_MUSIC_SOCKET") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    PathBuf::from(DEFAULT_RGB_MUSIC_SOCKET)
+}
+
+/// True when the root lifecycle service exposes its narrow Music stream
+/// socket. No connection or helper authentication is attempted here.
+pub fn rgb_music_service_available() -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    fs::symlink_metadata(rgb_music_socket_path())
+        .map(|m| m.file_type().is_socket())
+        .unwrap_or(false)
+}
+
+/// Run one allowlisted Music stream command through the narrow root service
+/// socket (no pkexec password prompt). When the socket is not present the
+/// existing authenticated helper session path is used as fallback; explicit
+/// tests using LCC_HELPER_PATH keep that path.
+pub fn run_music_helper(command: &str, params: Value) -> Result<Value, HelperError> {
+    if std::env::var_os("LCC_HELPER_PATH").is_some() {
+        return run_helper(command, params);
+    }
+    let path = rgb_music_socket_path();
+    if rgb_music_service_available() {
+        return run_rgb_music_command_at(&path, command, params, Duration::from_secs(30));
+    }
+    run_helper(command, params)
+}
+
+fn run_rgb_music_command_at(
+    path: &Path,
+    command: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, HelperError> {
+    if !matches!(
+        command,
+        "music-start" | "music-row" | "music-keepalive" | "music-stop"
+    ) {
+        return Err(HelperError::OperationFailed);
+    }
+    if !params.is_object() {
+        return Err(HelperError::OperationFailed);
+    }
+    let mut stream = std::os::unix::net::UnixStream::connect(path)
+        .map_err(|_| HelperError::OperationFailed)?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|_| HelperError::OperationFailed)?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|_| HelperError::OperationFailed)?;
+    let payload = json!({"cmd": command, "params": params}).to_string();
+    stream
+        .write_all(payload.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .and_then(|_| stream.flush())
+        .map_err(|_| HelperError::OperationFailed)?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    match reader.read_line(&mut line) {
+        Ok(0) => return Err(HelperError::InvalidResponse),
+        Ok(_) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Err(HelperError::Timeout)
+        }
+        Err(_) => return Err(HelperError::InvalidResponse),
+    }
+    let v: Value = serde_json::from_str(line.trim()).map_err(|_| HelperError::InvalidResponse)?;
+    helper_response(v, None)
+}
+
 pub const DEFAULT_RGB_INACTIVITY_SOCKET: &str = "/run/xmg-fan-lifecycle/rgb-inactivity.sock";
 
 pub fn rgb_inactivity_socket_path() -> PathBuf {
@@ -2469,5 +2552,69 @@ mod tests {
         assert!(
             run_rgb_inactivity_command_at(&path, "rgb-apply", Duration::from_secs(1)).is_err()
         );
+    }
+
+    #[test]
+    fn rgb_music_command_uses_exact_allowlisted_socket_payload() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let path = std::env::temp_dir().join(format!(
+            "lcc-rgb-music-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let handle = std::thread::spawn(move || {
+            for (expected, reply) in [
+                (
+                    r#"{"cmd":"music-start","params":{"brightness_code":50}}"#,
+                    r#"{"ok":true,"command":"music-start","result":{"confirmed":"music_effect_active_row_streaming_required"}}"#,
+                ),
+                (
+                    r#"{"cmd":"music-row","params":{"row_index":2,"payload_hex":"00","session_id":"s"}}"#,
+                    r#"{"ok":true,"command":"music-row","result":{"row_index":2}}"#,
+                ),
+                (
+                    r#"{"cmd":"music-keepalive","params":{"session_id":"s"}}"#,
+                    r#"{"ok":true,"command":"music-keepalive","result":{"brightness":50}}"#,
+                ),
+                (
+                    r#"{"cmd":"music-stop","params":{"session_id":"s"}}"#,
+                    r#"{"ok":true,"command":"music-stop","result":{"stopped":true}}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                assert_eq!(line.trim(), expected);
+                stream.write_all(reply.as_bytes()).unwrap();
+                stream.write_all(b"\n").unwrap();
+            }
+        });
+        for (command, params, want) in [
+            ("music-start", json!({"brightness_code": 50}), true),
+            (
+                "music-row",
+                json!({"row_index": 2, "payload_hex": "00", "session_id": "s"}),
+                true,
+            ),
+            ("music-keepalive", json!({"session_id": "s"}), true),
+            ("music-stop", json!({"session_id": "s"}), true),
+        ] {
+            let res = run_rgb_music_command_at(&path, command, params, Duration::from_secs(2));
+            assert!(res.is_ok(), "{command}: {res:?}");
+            assert_eq!(res.unwrap()["ok"].as_bool(), Some(want));
+        }
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(run_rgb_music_command_at(
+            &path,
+            "rgb-apply",
+            json!({}),
+            Duration::from_secs(1)
+        )
+        .is_err());
     }
 }

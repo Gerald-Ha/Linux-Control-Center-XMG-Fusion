@@ -31,8 +31,8 @@ fn body<'a>(source: &'a str, start_marker: &str, end_marker: &str) -> &'a str {
 
 #[test]
 fn version_and_official_metadata_declare_gpl_2_0_or_later() {
-    assert_eq!(lcc::model::APP_VERSION, "5.1.16");
-    assert!(CARGO_TOML.contains("version = \"5.1.16\""));
+    assert_eq!(lcc::model::APP_VERSION, "5.1.22");
+    assert!(CARGO_TOML.contains("version = \"5.1.22\""));
     assert!(CARGO_TOML.contains("license = \"GPL-2.0-or-later\""));
     assert!(CARGO_TOML.contains("authors = [\"Gerald Hasani <contact@gerald-hasani.com>\"]"));
     assert!(CARGO_TOML.contains("repository = \"https://github.com/Gerald-Ha/linux-control-center-xmg\""));
@@ -52,7 +52,7 @@ fn version_and_official_metadata_declare_gpl_2_0_or_later() {
     assert!(APP.contains("Licensed under GPL-2.0-or-later"));
     assert!(APP.contains("LCC · Version {}"));
     assert!(!APP.contains("MIT License"));
-    assert!(CHANGELOG.starts_with("linux-control-center-xmg (5.1.16) "));
+    assert!(CHANGELOG.starts_with("linux-control-center-xmg (5.1.22) "));
     assert!(!lcc::model::APP_VERSION.contains('-'));
 }
 

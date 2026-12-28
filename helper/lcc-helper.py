@@ -324,13 +324,15 @@ def _rgb_session(commands: list[dict]) -> dict:
 # session exits / GUI closes its stdin).
 _MUSIC_BACKEND = None
 _MUSIC_SESSION_ID = None
+_MUSIC_BRIGHTNESS = None
 
 def _music_cleanup(proc=None) -> None:
-    global _MUSIC_BACKEND, _MUSIC_SESSION_ID
+    global _MUSIC_BACKEND, _MUSIC_SESSION_ID, _MUSIC_BRIGHTNESS
     target = proc if proc is not None else _MUSIC_BACKEND
     if proc is None:
         _MUSIC_BACKEND = None
         _MUSIC_SESSION_ID = None
+        _MUSIC_BRIGHTNESS = None
     if target is None:
         return
     try:
@@ -428,7 +430,7 @@ def op_music_start(params: dict) -> dict:
         fail("invalid_request", "invalid music visualization")
     backend = _rgb_require_access()
     _music_cleanup()
-    global _MUSIC_BACKEND, _MUSIC_SESSION_ID
+    global _MUSIC_BACKEND, _MUSIC_SESSION_ID, _MUSIC_BRIGHTNESS
     try:
         proc = subprocess.Popen(
             ["/usr/bin/python3", "-I", str(backend), "--authorized-hardware-session"],
@@ -440,6 +442,12 @@ def op_music_start(params: dict) -> dict:
         fail("operation_failed", f"cannot start RGB backend: {type(exc).__name__}")
     try:
         _music_send(proc, "hello", {}, timeout=5.0)
+        # Re-establish the controller initialization on every Music start.
+        # Suspend/hibernate resets the ITE controller's volatile init while
+        # the backend is still alive; starting a fresh Music session must
+        # therefore send the captured probe/init/brightness/commit sequence
+        # before the Music effect frames.
+        _music_send(proc, "initialize", {"brightness": brightness}, timeout=10.0)
         _music_send(proc, "apply_effect", {
             "effect": "music", "colors": [], "brightness": brightness,
             "speed_code": speed, "direction_or_mode": 0,
@@ -452,6 +460,7 @@ def op_music_start(params: dict) -> dict:
         fail("operation_failed", f"music backend start failed: {type(exc).__name__}")
     _MUSIC_BACKEND = proc
     _MUSIC_SESSION_ID = session_id
+    _MUSIC_BRIGHTNESS = brightness
     # Deliberately keep the previous non-Music RGB applied snapshot. Music is
     # a host-streamed session; persisting base Music frames would restore a
     # dark keyboard at boot/resume when no row streamer is running.
@@ -478,6 +487,31 @@ def op_music_row(params: dict) -> dict:
     _music_row_send(row, hex_payload, session_id=session_id)
     return {"row_index": row, "bytes": 64, "volatile": True,
             "physical_colour_readback": False, "confirmed": "row_acknowledged"}
+
+def op_music_keepalive(params: dict) -> dict:
+    """Re-send the session brightness while Music rows are streaming.
+
+    The ITE controller's built-in ~10 minute key-idle off can drop brightness
+    to 0 during Music; the persistent Music backend owns the hidraw lock, so
+    this refreshes brightness through that same session without touching the
+    effect/rows, audio stream or root boot snapshot.
+    """
+    _require_types(params, {"session_id"})
+    _require_rgb_authorization()
+    session_id = params.get("session_id")
+    if session_id is not None and (not isinstance(session_id, str) or not session_id or len(session_id) > 128):
+        fail("invalid_request", "invalid music session_id")
+    proc = _MUSIC_BACKEND
+    if proc is None or proc.poll() is not None:
+        fail("operation_failed", "music backend not running")
+    if session_id != _MUSIC_SESSION_ID:
+        fail("stale_music_session", "music keepalive for an inactive music session")
+    brightness = _MUSIC_BRIGHTNESS
+    if brightness not in BRIGHTNESS:
+        fail("operation_failed", "music brightness unavailable")
+    _music_send(proc, "send_brightness", {"brightness": brightness}, timeout=5.0)
+    return {"brightness": brightness, "volatile": True,
+            "physical_colour_readback": False, "confirmed": "brightness_refreshed"}
 
 def op_music_stop(params: dict) -> dict:
     _require_types(params, {"session_id"})
@@ -1073,6 +1107,27 @@ def op_turbo_set(params: dict) -> dict:
         fail("operation_failed", f"{type(exc).__name__}: {exc}")
     return {"result": res, "observed": ctl.observe()}
 
+def op_rgb_brightness(params: dict) -> dict:
+    """Send one verified standalone brightness frame (no effect/profile write).
+
+    Used only to recover the saved brightness after the ITE controller's
+    built-in ten-minute idle-off. It never changes or rewrites the root boot
+    snapshot and accepts only the five protocol brightness values.
+    """
+    _rgb_mode, _rgb_comp = _require_rgb_authorization()
+    _require_types(params, {"brightness_code"})
+    if set(params) != {"brightness_code"}:
+        fail("invalid_request", "brightness_code required")
+    brightness = params.get("brightness_code")
+    if type(brightness) is not int or brightness not in BRIGHTNESS:
+        fail("invalid_request", "invalid brightness code")
+    if brightness == 0:
+        fail("invalid_request", "brightness wake requires a non-zero brightness")
+    return _rgb_session([
+        {"command": "hello", "args": {}},
+        {"command": "send_brightness", "args": {"brightness": brightness}},
+    ])
+
 def op_rgb_apply(params: dict) -> dict:
     _rgb_mode, _rgb_comp = _require_rgb_authorization()
     allowed = {"profile","effect","power","brightness_level","brightness_code","speed_level","speed_code","direction","wave_direction_byte6","mode_byte","global_color","music_colors","gaming_colors","reactive_slots","usermode_slot_count","usermode_slots","physical_mapping_version","visualization","explicit_audio_capture_permission","music_restore_session_id","preserve_applied_snapshot","restore_reinitialize"}
@@ -1097,7 +1152,7 @@ def op_rgb_apply(params: dict) -> dict:
     if params.get("explicit_audio_capture_permission") is True: fail("invalid_request", "audio capture is never granted by this helper")
     if params.get("power") is False:
         res = _rgb_session([{"command": "hello", "args": {}}, {"command": "turn_off", "args": {}}])
-        if _rgb_mode == "verified" and not preserve_snapshot:
+        if _rgb_mode == "verified" and not preserve_snapshot and effect != "music":
             try:
                 _save_rgb_applied_snapshot(_snapshot_params(params))
             except Exception as exc:
@@ -1157,7 +1212,9 @@ def op_rgb_apply(params: dict) -> dict:
             argo["direction_or_mode"] = 0
         commands.append({"command": "apply_effect", "args": argo})
     res = _rgb_session(commands)
-    if _rgb_mode == "verified" and not preserve_snapshot:
+    # Music is host-streamed and has no meaningful boot restore; never let a
+    # Music apply replace the last applied non-Music boot snapshot.
+    if _rgb_mode == "verified" and not preserve_snapshot and effect != "music":
         try:
             _save_rgb_applied_snapshot(_snapshot_params(params))
         except Exception as exc:
@@ -1179,15 +1236,19 @@ OPS = {
     "battery-persistence": op_battery_persistence,
     "turbo-set": op_turbo_set,
     "rgb-apply": op_rgb_apply,
+    "rgb-brightness": op_rgb_brightness,
     "music-start": op_music_start,
     "music-row": op_music_row,
+    "music-keepalive": op_music_keepalive,
     "music-stop": op_music_stop,
     "rgb-compat-test": op_rgb_compat_test,
     "experimental-test-confirm": op_experimental_test_confirm,
     "experimental-revoke": op_experimental_revoke,
 }
 
-def handle_request(raw: str) -> dict:
+MUSIC_SESSION_OPS = frozenset({"music-start", "music-row", "music-keepalive", "music-stop"})
+
+def handle_request(raw: str, allowed_ops: frozenset[str] | None = None) -> dict:
     """Process one allowlisted JSON request line and return a response object."""
     if not raw or len(raw.encode("utf-8", "replace")) > MAX_INPUT:
         return {"ok": False, "code": "invalid_request", "detail": "request missing or too large"}
@@ -1197,7 +1258,8 @@ def handle_request(raw: str) -> dict:
             fail("invalid_request", "JSON object required")
         command = req.get("command")
         params = req.get("params", {})
-        if not isinstance(command, str) or command not in OPS:
+        if (not isinstance(command, str) or command not in OPS or
+                (allowed_ops is not None and command not in allowed_ops)):
             fail("invalid_request", "command not allowlisted")
         if not isinstance(params, dict):
             fail("invalid_request", "params object required")
@@ -1235,13 +1297,20 @@ def _read_line_fd(max_bytes: int, timeout_s: float) -> bytes | None:
         if len(buf) > max_bytes:
             return bytes(buf[: max_bytes + 1])
 
-def run_session() -> int:
-    """Root helper session authenticated once via pkexec; idle timeout mirrors sudo timestamp."""
+def run_session(music_only: bool = False) -> int:
+    """Root helper session; idle timeout mirrors sudo timestamp.
+
+    The narrow --music-session mode is spawned by the root lifecycle service
+    and only accepts the three Music stream commands, never fan/battery/RGB
+    profile writes.
+    """
     if os.geteuid() != 0:
         _emit({"ok": False, "code": "not_root", "detail": "helper must run as root"})
         return 1
     idle_timeout = 900.0
-    sys.stderr.write("lcc-helper session ready (allowlisted commands only; idle timeout 900s)\n")
+    allowed = MUSIC_SESSION_OPS if music_only else None
+    label = "music session" if music_only else "session"
+    sys.stderr.write(f"lcc-helper {label} ready (allowlisted commands only; idle timeout 900s)\n")
     sys.stderr.flush()
     try:
         while True:
@@ -1256,12 +1325,14 @@ def run_session() -> int:
             raw = line.decode("utf-8", "replace").strip()
             if not raw:
                 continue
-            _emit(handle_request(raw))
+            _emit(handle_request(raw, allowed))
     finally:
         _music_cleanup()
     return 0
 
 def main() -> int:
+    if "--music-session" in sys.argv[1:]:
+        return run_session(music_only=True)
     if "--session" in sys.argv[1:]:
         return run_session()
     if os.geteuid() != 0:

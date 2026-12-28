@@ -13,7 +13,7 @@ failure or startup reconciliation after a crash.  The kernel watchdog remains
 the independent fallback if this process hangs or is killed.
 """
 from __future__ import annotations
-import argparse, grp, json, math, os, pwd, secrets, select, signal, socket, stat, struct, subprocess, sys, time
+import argparse, grp, json, math, os, pwd, secrets, select, signal, socket, stat, struct, subprocess, sys, threading, time
 try:
     from battery_product import BatteryProductController
 except Exception:  # pragma: no cover - optional during isolated tests
@@ -53,6 +53,7 @@ DEFAULT_STATUS = "/sys/kernel/xmg_fan_lifecycle/status"
 DEFAULT_SOCKET = "/run/xmg-fan-lifecycle/control.sock"
 DEFAULT_RGB_INACTIVITY_SOCKET = "/run/xmg-fan-lifecycle/rgb-inactivity.sock"
 DEFAULT_RGB_SETUP_SCRIPT = "/usr/lib/linux-control-center-xmg/lcc-rgb-bundle-setup.py"
+DEFAULT_RGB_HELPER_SCRIPT = "/usr/lib/linux-control-center-xmg/lcc-helper.py"
 ADMIN_GROUPS = ("sudo", "admin", "wheel")
 DEFAULT_STATE_DIR = "/var/lib/xmg-fan-lifecycle"
 DEFAULT_LEASE_MS = 15000
@@ -3940,8 +3941,8 @@ def _kill_rgb_child(proc):
 class RgbAwakeHandle:
     """Keep the ITE RGB HID interface open so the controller stays awake.
 
-    Holding the RGB interface open prevented the observed idle blackout on the
-    XMG FUSION E24. This handle sends no HID reports. Resolve the USB RGB
+    Holding the RGB interface open can help keep the device responsive.
+    This handle sends no HID reports. Resolve the USB RGB
     interface through sysfs because hidraw numbers can change or be recycled.
     """
 
@@ -4054,6 +4055,9 @@ class RgbInactivityBridge:
         "rgb-inactivity-off": "--rgb-inactivity-off",
         "rgb-inactivity-restore": "--rgb-inactivity-restore",
     }
+    KEEPALIVE_INTERVAL_S = 45.0
+    KEEPALIVE_ACTION = "rgb-keepalive"
+    AUTO_RESTORE_ACTION = "rgb-auto-restore"
 
     def __init__(self, socket_path, setup_script=DEFAULT_RGB_SETUP_SCRIPT, *,
                  clock=time.monotonic, popen=None, log=None):
@@ -4064,6 +4068,10 @@ class RgbInactivityBridge:
         self._log_callback = log
         self.sock = None
         self.pending = None
+        self.next_keepalive = self.clock() + self.KEEPALIVE_INTERVAL_S
+        self.inactivity_off = False
+        self.last_keepalive_outcome = None
+        self.last_auto_restore_outcome = None
         self._bind()
 
     def _log(self, event: str, **fields) -> None:
@@ -4124,6 +4132,18 @@ class RgbInactivityBridge:
         data = b"".join(chunks)
         return json.loads(data.decode()) if data else {}
 
+    def _start_action(self, action, option, conn, timeout_s):
+        if not self.setup_script.is_file() or self.setup_script.is_symlink():
+            raise OSError("rgb_setup_unavailable")
+        proc = self._popen(
+            ["/usr/bin/python3", "-I", str(self.setup_script), option],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, start_new_session=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.pending = {"proc": proc, "conn": conn,
+                        "deadline": self.clock() + timeout_s, "action": action}
+
     def handle_client(self, conn):
         try:
             if not _rgb_peer_allowed(_rgb_peer_uid(conn)):
@@ -4137,32 +4157,36 @@ class RgbInactivityBridge:
             if action not in self.ACTIONS:
                 self._send(conn, {"ok": False, "error": "unknown_command"})
                 return
+            if self.pending is not None and self.pending["action"] in (
+                    self.KEEPALIVE_ACTION, self.AUTO_RESTORE_ACTION):
+                # Explicit user actions take priority over the internal
+                # read-only probe or its automatic recovery write.
+                proc = self.pending["proc"]
+                _kill_rgb_child(proc)
+                self.pending = None
             if self.pending is not None:
                 self._send(conn, {"ok": False, "error": "busy"})
                 return
             if not self.setup_script.is_file() or self.setup_script.is_symlink():
                 self._send(conn, {"ok": False, "error": "rgb_setup_unavailable"})
                 return
-            proc = self._popen(
-                ["/usr/bin/python3", "-I", str(self.setup_script), self.ACTIONS[action]],
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                text=True, start_new_session=True,
-                env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
-            )
-            self.pending = {
-                "proc": proc,
-                "conn": conn,
-                "deadline": self.clock() + 25.0,
-                "action": action,
-            }
+            self._start_action(action, self.ACTIONS[action], conn, 25.0)
             if action == "rgb-inactivity-off":
+                self.inactivity_off = True
                 self._log("rgb_inactivity_command_started", action=action)
         except Exception:
             self._send(conn, {"ok": False, "error": "request_error"})
 
-    def poll(self):
+    def poll(self, *, keepalive_available=False):
         pending = self.pending
         if pending is None:
+            if (keepalive_available and not self.inactivity_off and
+                    self.clock() >= self.next_keepalive):
+                self.next_keepalive = self.clock() + self.KEEPALIVE_INTERVAL_S
+                try:
+                    self._start_action(self.KEEPALIVE_ACTION, "--rgb-keepalive", None, 8.0)
+                except OSError as exc:
+                    self._record_keepalive({"ok": False, "error": str(exc)})
             return False
         proc = pending["proc"]
         rc = proc.poll()
@@ -4196,12 +4220,52 @@ class RgbInactivityBridge:
                 resp.setdefault("action", pending["action"])
         conn = pending["conn"]
         self.pending = None
+        if pending["action"] == self.KEEPALIVE_ACTION:
+            self._record_keepalive(resp)
+            if (resp.get("ok") is True and resp.get("skipped") is not True
+                    and resp.get("brightness") == 0 and not self.inactivity_off):
+                # The ITE controller has its own one-shot ~10 minute key-idle
+                # brightness-off. Lightweight brightness recovery first; the
+                # setup script falls back to a full reinit apply if needed.
+                self.next_keepalive = self.clock() + self.KEEPALIVE_INTERVAL_S
+                try:
+                    self._start_action(self.AUTO_RESTORE_ACTION,
+                                       "--rgb-auto-restore", None, 25.0)
+                except OSError as exc:
+                    self._record_auto_restore({"ok": False, "error": str(exc)})
+            return True
+        if pending["action"] == self.AUTO_RESTORE_ACTION:
+            self._record_auto_restore(resp)
+            self.next_keepalive = self.clock() + self.KEEPALIVE_INTERVAL_S
+            return True
+        if pending["action"] == "rgb-inactivity-restore" and resp.get("ok") is True:
+            self.inactivity_off = False
+            self.next_keepalive = self.clock() + self.KEEPALIVE_INTERVAL_S
         if pending["action"] == "rgb-inactivity-off" or resp.get("ok") is not True:
             self._log("rgb_inactivity_command_result",
                       action=pending["action"], ok=resp.get("ok") is True,
                       error=resp.get("error"))
         self._send(conn, resp)
         return True
+
+    def _record_keepalive(self, response):
+        if response.get("skipped") is True:
+            self.last_keepalive_outcome = None
+            return
+        outcome = (response.get("brightness"), response.get("error"))
+        if outcome != self.last_keepalive_outcome:
+            self.last_keepalive_outcome = outcome
+            self._log("rgb_keepalive_status", brightness=outcome[0], error=outcome[1])
+
+    def _record_auto_restore(self, response):
+        outcome = (response.get("ok") is True, response.get("skipped") is True,
+                   response.get("method"), response.get("brightness"),
+                   response.get("error"))
+        if outcome != self.last_auto_restore_outcome:
+            self.last_auto_restore_outcome = outcome
+            self._log("rgb_idle_light_restore", ok=outcome[0],
+                      skipped=outcome[1], method=outcome[2],
+                      brightness=outcome[3], error=outcome[4])
 
     def close(self):
         pending = self.pending
@@ -4213,10 +4277,11 @@ class RgbInactivityBridge:
                     _kill_rgb_child(proc)
             except Exception:
                 pass
-            try:
-                pending["conn"].close()
-            except OSError:
-                pass
+            if pending["conn"] is not None:
+                try:
+                    pending["conn"].close()
+                except OSError:
+                    pass
         if self.sock is not None:
             try:
                 self.sock.close()
@@ -4227,6 +4292,245 @@ class RgbInactivityBridge:
             self.socket_path.unlink()
         except OSError:
             pass
+
+
+class RgbMusicBridge:
+    """Narrow privileged proxy for the host-streamed Music effect.
+
+    Runs inside the existing root lifecycle service. It keeps a persistent
+    child ``lcc-helper.py --music-session`` which only allows the three Music
+    stream commands (never fan/battery/RGB profile writes) and proxies
+    validated JSON-line requests from the local administrator group over a
+    Unix socket. This lets LCC resume an explicitly applied Music session
+    after login without a new pkexec password prompt. Only one request is
+    processed at a time in a daemon thread; the fan heartbeat/tick loop of the
+    main service thread is never blocked. No client-supplied shell/path/HID
+    frames are accepted; params are validated by the existing Music helper.
+    """
+
+    ALLOWED_COMMANDS = frozenset({"music-start", "music-row", "music-keepalive", "music-stop"})
+    STARTUP_TIMEOUT_S = 25.0
+    MAX_REQUEST_BYTES = 65536
+
+    def __init__(self, socket_path, helper_path=DEFAULT_RGB_HELPER_SCRIPT, *,
+                 log=None, popen=None):
+        self.socket_path = Path(socket_path)
+        self.helper_path = Path(helper_path)
+        self._popen = popen or subprocess.Popen
+        self._log_callback = log
+        self.sock = None
+        self._child = None
+        self._child_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._bind()
+
+    def _log(self, event: str, **fields) -> None:
+        if self._log_callback is None:
+            return
+        try:
+            self._log_callback(event, **fields)
+        except Exception:
+            pass
+
+    def _bind(self):
+        parent = self.socket_path.parent
+        parent.mkdir(parents=True, exist_ok=True, mode=0o711)
+        if os.geteuid() == 0 and str(parent) == "/run/xmg-fan-lifecycle":
+            os.chmod(parent, 0o711)
+        if self.socket_path.exists() or self.socket_path.is_symlink():
+            st = os.lstat(self.socket_path)
+            if not stat.S_ISSOCK(st.st_mode):
+                raise OSError("unsafe RGB music socket path")
+            os.unlink(self.socket_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(self.socket_path))
+        srv.listen(8)
+        srv.settimeout(0.2)
+        if os.geteuid() == 0:
+            gid = _admin_gid()
+            if gid is None:
+                os.chmod(self.socket_path, 0o600)
+            else:
+                os.chown(self.socket_path, 0, gid)
+                os.chmod(self.socket_path, 0o660)
+        else:
+            os.chmod(self.socket_path, 0o600)
+        self.sock = srv
+
+    def start(self):
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._serve_loop,
+                                        name="rgb-music-bridge", daemon=True)
+        self._thread.start()
+
+    def _serve_loop(self):
+        while not self._stop.is_set() and self.sock is not None:
+            try:
+                ready, _, _ = select.select([self.sock], [], [], 0.2)
+            except (OSError, ValueError, TypeError):
+                break
+            if not ready:
+                continue
+            try:
+                conn, _ = self.sock.accept()
+            except (socket.timeout, BlockingIOError, OSError):
+                continue
+            self._handle_client(conn)
+
+    @staticmethod
+    def _send(conn, obj):
+        try:
+            conn.sendall((json.dumps(obj, sort_keys=True) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _read_request(self, conn):
+        conn.settimeout(2.0)
+        chunks = []
+        total = 0
+        while total < self.MAX_REQUEST_BYTES:
+            b = conn.recv(4096)
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+            if b"\n" in b:
+                break
+        if total >= self.MAX_REQUEST_BYTES:
+            raise ValueError("request too large")
+        data = b"".join(chunks)
+        return json.loads(data.decode()) if data else {}
+
+    def _spawn_child(self):
+        if not self.helper_path.is_file() or self.helper_path.is_symlink():
+            raise OSError("rgb_helper_unavailable")
+        child = self._popen(
+            ["/usr/bin/python3", "-I", str(self.helper_path), "--music-session"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, bufsize=1, start_new_session=True,
+            env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self._log("rgb_music_helper_started")
+        return child
+
+    def _drop_child(self, *, kill=False):
+        child = self._child
+        self._child = None
+        if child is None:
+            return
+        try:
+            if child.stdin is not None:
+                try:
+                    child.stdin.close()
+                except Exception:
+                    pass
+            if child.stdout is not None:
+                try:
+                    child.stdout.close()
+                except Exception:
+                    pass
+            if child.poll() is None:
+                if kill:
+                    _kill_rgb_child(child)
+                else:
+                    try:
+                        child.wait(timeout=2.0)
+                    except Exception:
+                        _kill_rgb_child(child)
+        except Exception:
+            pass
+
+    def _forward(self, command: str, params: dict) -> dict:
+        with self._child_lock:
+            try:
+                if self._child is None or self._child.poll() is not None:
+                    self._drop_child(kill=True)
+                    self._child = self._spawn_child()
+                child = self._child
+                line = json.dumps({"command": command, "params": params},
+                                  separators=(",", ":")) + "\n"
+                child.stdin.write(line)
+                child.stdin.flush()
+                ready, _, _ = select.select([child.stdout], [], [], self.STARTUP_TIMEOUT_S)
+                if not ready:
+                    self._drop_child(kill=True)
+                    return {"ok": False, "code": "timeout", "detail": "music_helper_timeout"}
+                reply = child.stdout.readline()
+                if not reply:
+                    self._drop_child(kill=False)
+                    return {"ok": False, "code": "operation_failed",
+                            "detail": "music_helper_exited"}
+                obj = json.loads(reply)
+                if not isinstance(obj, dict):
+                    return {"ok": False, "code": "operation_failed",
+                            "detail": "music_helper_invalid_response"}
+                return obj
+            except Exception as exc:
+                self._drop_child(kill=True)
+                return {"ok": False, "code": "operation_failed",
+                        "detail": type(exc).__name__}
+
+    def _handle_client(self, conn):
+        try:
+            if not _rgb_peer_allowed(_rgb_peer_uid(conn)):
+                self._send(conn, {"ok": False, "code": "authorization_required",
+                                  "detail": "RGB music access denied"})
+                return
+            try:
+                req = self._read_request(conn)
+            except Exception:
+                self._send(conn, {"ok": False, "code": "invalid_request",
+                                  "detail": "invalid request"})
+                return
+            if (not isinstance(req, dict) or set(req.keys()) != {"cmd", "params"}
+                    or not isinstance(req.get("params"), dict)):
+                self._send(conn, {"ok": False, "code": "invalid_request",
+                                  "detail": "cmd and params object required"})
+                return
+            command = req.get("cmd")
+            if command not in self.ALLOWED_COMMANDS:
+                self._send(conn, {"ok": False, "code": "unknown_command",
+                                  "detail": "music command not allowlisted"})
+                return
+            response = self._forward(command, req["params"])
+            if command in ("music-start", "music-stop"):
+                try:
+                    result = response.get("result") if isinstance(response, dict) else None
+                    self._log("rgb_music_bridge_command", command=command,
+                              ok=response.get("ok") is True if isinstance(response, dict) else False,
+                              result=str(result)[:160] if isinstance(result, dict) else None)
+                except Exception:
+                    pass
+            self._send(conn, response)
+        except Exception:
+            self._send(conn, {"ok": False, "code": "operation_failed",
+                              "detail": "request_error"})
+
+    def close(self):
+        self._stop.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        try:
+            self.socket_path.unlink()
+        except OSError:
+            pass
+        with self._child_lock:
+            self._drop_child(kill=False)
 
 
 def _handle_control_client(conn, svc):
@@ -4265,6 +4569,8 @@ def main(argv=None) -> int:
     ap.add_argument("--heartbeat-s", type=float, default=DEFAULT_HEARTBEAT_S)
     ap.add_argument("--rgb-inactivity-socket", default=None)
     ap.add_argument("--rgb-setup-script", default=DEFAULT_RGB_SETUP_SCRIPT)
+    ap.add_argument("--rgb-music-socket", default=None)
+    ap.add_argument("--rgb-helper-script", default=DEFAULT_RGB_HELPER_SCRIPT)
     a = ap.parse_args(argv)
     backend = SysfsBackend(a.control_path, a.status_path)
     store = ProfileStore(a.state_dir)
@@ -4288,6 +4594,14 @@ def main(argv=None) -> int:
                                              log=svc._log)
         except Exception:
             rgb_bridge = None
+    rgb_music_bridge = None
+    if a.rgb_music_socket:
+        try:
+            rgb_music_bridge = RgbMusicBridge(a.rgb_music_socket, a.rgb_helper_script,
+                                             log=svc._log)
+            rgb_music_bridge.start()
+        except Exception:
+            rgb_music_bridge = None
     rgb_awake = RgbAwakeHandle(log=svc._log) if a.rgb_inactivity_socket else None
     next_rgb_awake_check = 0.0
     stop = {"flag": False}
@@ -4331,7 +4645,7 @@ def main(argv=None) -> int:
                     if conn is not None:
                         rgb_bridge.handle_client(conn)
             if rgb_bridge is not None:
-                rgb_bridge.poll()
+                rgb_bridge.poll(keepalive_available=rgb_awake is not None and rgb_awake.fd is not None)
             try:
                 svc.tick()
             except Exception as exc:
@@ -4343,6 +4657,8 @@ def main(argv=None) -> int:
         sr = svc.shutdown()
         return 0 if sr.get("ok") else 1
     finally:
+        if rgb_music_bridge is not None:
+            rgb_music_bridge.close()
         if rgb_awake is not None:
             rgb_awake.close()
         if rgb_bridge is not None:

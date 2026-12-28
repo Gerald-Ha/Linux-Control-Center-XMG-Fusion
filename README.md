@@ -10,7 +10,7 @@
 
 Linux Control Center for XMG (LCC) is an independent Rust application developed from reverse engineering the Windows XMG Control Center and validating the findings on physical hardware. The [research report](#research-and-development-methodology) documents the methods and findings for developers investigating similar notebook platforms.
 
-**Version:** 5.1.16 · **Executable:** `lcc` · **Package:** `linux-control-center-xmg`
+**Version:** 5.1.22 · **Executable:** `lcc` · **Package:** `linux-control-center-xmg`
 
 ## Key Features
 
@@ -151,7 +151,7 @@ The project includes Debian packaging for amd64. The package integrates the appl
 For a prebuilt `.deb`, use the command below from the download directory. To create the package yourself, see [Build from source](#build-from-source).
 
 ```bash
-sudo apt install ./linux-control-center-xmg_5.1.16_amd64.deb
+sudo apt install ./linux-control-center-xmg_5.1.22_amd64.deb
 ```
 
 Use the filename corresponding to the package you downloaded.
@@ -180,7 +180,7 @@ bash packaging/build-deb.sh
 The generated package is placed in `packaging/out/`. Building the package does not require running the build script as root.
 
 ```bash
-sudo apt install ./packaging/out/linux-control-center-xmg_5.1.16_amd64.deb
+sudo apt install ./packaging/out/linux-control-center-xmg_5.1.22_amd64.deb
 ```
 
 The repository includes the required project-owned kernel, Python runtime, RGB and shared-header sources. Rust dependencies are locked in `Cargo.lock`; external system build dependencies are still required. The package installs the applicable DKMS modules, systemd services, udev and Polkit rules, protected RGB runtime and desktop assets.
@@ -363,8 +363,8 @@ For offline builds, fetch the locked dependencies beforehand and add `--offline`
 Inspect the generated package without installing it:
 
 ```bash
-dpkg-deb -I packaging/out/linux-control-center-xmg_5.1.16_amd64.deb
-dpkg-deb -c packaging/out/linux-control-center-xmg_5.1.16_amd64.deb
+dpkg-deb -I packaging/out/linux-control-center-xmg_5.1.22_amd64.deb
+dpkg-deb -c packaging/out/linux-control-center-xmg_5.1.22_amd64.deb
 ```
 
 The test coverage includes localization, UI state consistency, capability classification, consent, tray behavior, configuration migration, packaging, DKMS compilation, RGB bundle integrity, maintainer safety and hibernation handling. Hardware-dependent checks require their documented environment and must be distinguished from offline regression tests.

@@ -1281,11 +1281,11 @@ mod tests {
             |input| {
                 seen = Some(input.clone());
                 Ok(json!({"ok": true, "http_status": 200,
-                    "body": r#"{"status":"update_available","latest":{"version":"5.1.12"},"update":{"latest_version":"5.1.12"}}"#})
+                    "body": r#"{"status":"update_available","latest":{"version":"99.0.0"},"update":{"latest_version":"99.0.0"}}"#})
                     .to_string())
             },
         );
-        assert_eq!(outcome.unwrap().latest_version.as_deref(), Some("5.1.12"));
+        assert_eq!(outcome.unwrap().latest_version.as_deref(), Some("99.0.0"));
         let input = seen.unwrap();
         assert_eq!(input["url"], UPDATE_ENDPOINT);
         assert_eq!(input["api_key"], UPDATE_API_KEY);

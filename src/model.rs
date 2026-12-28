@@ -1157,6 +1157,12 @@ pub struct AppConfig {
     /// edits and never replaced by a temporary inactivity-off state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_applied_rgb: Option<RgbProfile>,
+    /// Music is host-streamed and never stored in the root boot snapshot.
+    /// When Music was actually active, remember that explicit applied state so
+    /// LCC can resume the Music session after login/restart without a new
+    /// manual Apply. Cleared on any explicit non-Music apply/stop choice.
+    #[serde(default)]
+    pub resume_music_after_boot: bool,
     /// Global keyboard-lighting inactivity timeout in seconds (0 = Off).
     /// Persisted only when the user changes the dropdown; never per profile.
     #[serde(default)]
@@ -1213,6 +1219,7 @@ impl Default for AppConfig {
             last_rgb_preview: None,
             last_non_music_rgb_preview: None,
             last_applied_rgb: None,
+            resume_music_after_boot: false,
             rgb_inactivity_timeout_s: 0,
             active_rgb_profile: "Fusion".into(),
             fan_profiles: default_fan_profiles(),
