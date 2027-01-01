@@ -142,6 +142,10 @@ LCC distinguishes verified hardware capabilities from unverified and experimenta
 
 On unknown or experimental platforms, installation is separated from hardware activation: unqualified EC kernel modules and associated control services are not activated. Component-level experimental testing requires explicit consent and is limited to the current boot; it does not establish full platform compatibility.
 
+### XMG NEO 15 (E20)
+
+LCC is validated for the XMG FUSION 15 (E24) only. If you own an **XMG NEO 15 (E20)**, use [XMG Control Center for Linux](https://github.com/Darayavaush-84/XMG-Control-Center-Linux), an independent project for that platform. Do not run both tools on the same embedded controller.
+
 ## Installation
 
 ### Debian package
@@ -401,3 +405,7 @@ Copyright © 2026 Gerald Hasani
 Linux Control Center for XMG is an independent project and is not affiliated with, endorsed by or officially supported by XMG, Schenker Technologies or TUXEDO Computers. Product names are used to identify the relevant hardware and software.
 
 Hardware control involves platform-specific risks. The documented validation and recovery mechanisms apply to the tested configurations and conditions; they do not eliminate every possible failure. The software is provided under the terms and warranty disclaimer of its license.
+
+---
+
+<p align="center">Made with ❤️ for the Linux Community</p>
